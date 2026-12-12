@@ -1,0 +1,119 @@
+/**
+ * @file IrisHtj2k.hpp
+ * @brief Iris-HTJ2K's interface: the HTJ2K codec's CPU kernels, in Highway through Iris::SIMD.
+ *
+ * RTM Transform_01, Transform_02
+ *
+ * The reversible stages of a JPEG 2000 Part 1 and Part 15 (HTJ2K) codestream: the 5/3 wavelet
+ * (ITU-T T.800 Annex F) and the reversible colour transform with its DC level shift (Annex G).
+ * Every result is exact: integer arithmetic alone, with floor division done by an arithmetic
+ * right shift, as T.800 specifies, so a forward transform followed by its inverse returns the
+ * samples it was given. The implementation is src/IrisHtj2kTransforms.cpp, the one file that
+ * includes Google Highway; this header includes only the standard library and Iris-Headers.
+ *
+ * Moved 2026-12-12 (KernelsMoved_1.2) from Iris-Headers, where they were written as
+ * priv/IrisSIMDHtj2k.hpp, src/IrisSIMDHtj2k.cpp and tests/simd_htj2k_test.cpp (merged in its commit
+ * ce9b5ee73adc8260567c3ac2e5808fb80accf4ab, whose history records their red and green runs), unchanged
+ * apart from their names, these banners and their requirement IDs (Simd_01 and Simd_02 there).
+ *
+ * Copyright (c) 2026 Aptix Bio. Licensed under the MIT license.
+ */
+#ifndef IrisHtj2k_hpp
+#define IrisHtj2k_hpp
+
+#include <cstdint>
+#include <span>
+
+#include <IrisTypes.hpp>
+
+namespace Iris {
+namespace SIMD {
+
+/// T.800's limit on a tile-component's decomposition levels (Annex A.6.1, COD's SPcod).
+constexpr std::uint32_t WAVELET_LEVELS_MAX = 32;
+/// The colour transform's sample depth: 8-bit channels, level-shifted by half their range.
+constexpr std::int32_t  COLOUR_LEVEL_SHIFT = 128;
+/// The colour transform's pixel layouts: interleaved RGB, or RGBA whose alpha it reads past.
+constexpr std::uint32_t COLOUR_CHANNELS_RGB  = 3;
+constexpr std::uint32_t COLOUR_CHANNELS_RGBA = 4;
+/// The alpha the inverse colour transform writes into an RGBA pixel.
+constexpr std::uint8_t  COLOUR_OPAQUE        = 255;
+
+/**
+ * @brief One tile-component of samples, transformed in place.
+ *
+ * Its samples are row-major with a row length of `width`. `x0` and `y0` are the tile-component's
+ * origin in its component's coordinates (T.800 B.2, tcx0 and tcy0): their parity, and that of
+ * each lower resolution's origin, decides whether a row or column starts with a low-pass or a
+ * high-pass sample (T.800 F.3, i0's parity).
+ *
+ * After a forward transform of L levels the plane holds the subbands in Mallat order: each
+ * level's region, starting from the whole plane, holds its low-pass rows above its high-pass
+ * rows, and in every row its low-pass samples before its high-pass ones; the next level
+ * transforms the low-low corner. Level k's region spans [ceil(x0 / 2^(k-1)), ceil((x0 + width) /
+ * 2^(k-1))) across, and the same down.
+ */
+struct WaveletPlane {
+    std::span<std::int32_t> samples;
+    std::uint32_t           width   = 0;
+    std::uint32_t           height  = 0;
+    std::uint32_t           x0      = 0;
+    std::uint32_t           y0      = 0;
+};
+
+/**
+ * @brief The reversible 5/3 wavelet's forward transform (T.800 F.4.8, 2D_FDWT with 2D_SD):
+ * at each level the vertical pass, then the horizontal one.
+ *
+ * @param plane The samples, transformed in place into the subbands described at WaveletPlane.
+ * @param levels Decomposition levels, 0 to WAVELET_LEVELS_MAX; 0 leaves the plane unchanged.
+ * @return Success; a failure with HeadersError::SIMD_INVALID_ARGUMENT naming the value when
+ * `samples` holds fewer than width x height values or `levels` exceeds WAVELET_LEVELS_MAX, and
+ * with HeadersError::SIMD_ALLOCATION_FAILED when the working rows cannot be allocated. The plane
+ * is unchanged on failure only when the arguments were refused.
+ */
+[[nodiscard]] Result forward_reversible_53 (const WaveletPlane& plane, std::uint32_t levels) noexcept;
+
+/**
+ * @brief The reversible 5/3 wavelet's inverse (T.800 F.3.8, 2D_IDWT with 2D_SR): at each level,
+ * from the lowest resolution up, the horizontal pass, then the vertical one. It returns exactly
+ * the samples forward_reversible_53 was given.
+ *
+ * @param plane The subbands, in the layout forward_reversible_53 writes; reconstructed in place.
+ * @param levels The decomposition levels the subbands were made with.
+ * @return As forward_reversible_53.
+ */
+[[nodiscard]] Result inverse_reversible_53 (const WaveletPlane& plane, std::uint32_t levels) noexcept;
+
+/**
+ * @brief The reversible colour transform (T.800 G.2.1) of 8-bit pixels, each level-shifted by
+ * COLOUR_LEVEL_SHIFT first (G.1.2): Y0 = floor((R + 2G + B) / 4), Y1 = B - G, Y2 = R - G.
+ *
+ * @param pixels Interleaved pixels, R, G and B first in each; an alpha channel is read past.
+ * @param channels 3 (RGB) or 4 (RGBA).
+ * @param y0, y1, y2 The three components, one value a pixel; each holds at least
+ * pixels.size() / channels values.
+ * @return Success; a failure with HeadersError::SIMD_INVALID_ARGUMENT naming the value when
+ * `channels` is neither 3 nor 4, `pixels` is not whole pixels, or a component is too short.
+ */
+[[nodiscard]] Result forward_reversible_colour (std::span<const std::uint8_t> pixels, std::uint32_t channels,
+                                                std::span<std::int32_t> y0, std::span<std::int32_t> y1,
+                                                std::span<std::int32_t> y2) noexcept;
+
+/**
+ * @brief The reversible colour transform's inverse (T.800 G.2.2) and the inverse level shift:
+ * G = Y0 - floor((Y1 + Y2) / 4), R = Y2 + G, B = Y1 + G, each plus COLOUR_LEVEL_SHIFT and held
+ * to 0..255, which a lossless stream never reaches past. A fourth channel is written COLOUR_OPAQUE.
+ *
+ * @param y0, y1, y2 The three components, at least pixels.size() / channels values each.
+ * @param pixels The interleaved pixels written.
+ * @param channels 3 (RGB) or 4 (RGBA).
+ * @return As forward_reversible_colour.
+ */
+[[nodiscard]] Result inverse_reversible_colour (std::span<const std::int32_t> y0, std::span<const std::int32_t> y1,
+                                                std::span<const std::int32_t> y2, std::span<std::uint8_t> pixels,
+                                                std::uint32_t channels) noexcept;
+
+} // namespace SIMD
+} // namespace Iris
+#endif // IrisHtj2k_hpp
