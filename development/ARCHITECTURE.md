@@ -1,0 +1,73 @@
+# ARCHITECTURE.md — Iris-HTJ2K: the HTJ2K codec of the Iris family
+
+**Status:** started 2026-12-12; decisions in §3. **Owner:** the maintainer.
+
+This document is the design contract: what Iris-HTJ2K is for, how it is built, and its decisions and open
+questions. The work that carries it out, the requirements it implies and the record of mistakes are kept
+privately by the maintainers; their IDs appear here, in the code and in pull requests. The rules a pull request
+is held to are [CONTRIBUTING.md](../CONTRIBUTING.md), and the pipeline's are [PIPELINE.md](PIPELINE.md).
+
+## 1. Purpose
+
+Iris-HTJ2K decodes, and later encodes, HTJ2K (ITU-T T.814) codestreams, the frames whole-slide scanners and
+DICOM archives store, as fast as the CPU it runs on allows. Iris-Slide decodes HTJ2K-encoded slides through it
+when it re-encodes them; a planned open-source scanner library, whose plan is kept privately, will encode and
+decode with it; and Iris-Core, Aptix's private rendering engine, will take its GPU path. None of them holds an
+HTJ2K codec of its own.
+
+```mermaid
+flowchart LR
+    H["Iris-Headers<br/>Result · Buffer"] --> HTJ["Iris-HTJ2K<br/>include/IrisHtj2k.hpp<br/>Iris::SIMD kernels (Highway)"]
+    HWY["Google Highway 1.2.0"] -->|"inside src/ only"| HTJ
+    HTJ -->|"vcpkg overlay port"| S["Iris-Slide<br/>HTJ2K frames decoded for its encoder"]
+    HTJ -.->|"planned"| SC["a planned open-source<br/>scanner library"]
+    HTJ -.->|"planned: the GPU path"| C["Iris-Core"]
+```
+
+## 2. How it is built
+
+- **One vectorised path.** Every stage is a Highway kernel in the `Iris::SIMD` namespace; Highway's scalar and
+  EMU128 targets serve a CPU without vector units, so no serial codec exists beside the kernels (CONTRIBUTING.md
+  rule 1).
+- **The decode, stage by stage** (T.814 and T.800):
+
+  | Stage | Clauses | Built |
+  |---|---|---|
+  | codestream markers (CAP, CPF, SIZ, COD, QCD, TLM, PLT, SOT, SOD) and tier 2 | T.800 Annex A and B | planned |
+  | HT block decoder: the cleanup pass (MEL, VLC, U-VLC, MagSgn), the refinement passes | T.814 clauses 6 and 7 | planned |
+  | inverse 5/3 wavelet | T.800 F.3 | yes |
+  | inverse reversible colour transform and level shift | T.800 G.1.2, G.2 | yes |
+
+- **The wavelet's layout.** A tile-component is one plane of `int32_t` samples, transformed in place. After a
+  forward transform of L levels it holds the subbands in Mallat order: each level's region holds its low-pass
+  rows above its high-pass rows, and in every row its low-pass samples before its high-pass ones. The origin's
+  parity, and each lower resolution's, decides whether a row or column starts with a low-pass sample (T.800
+  F.3). Each row or column is lifted as two arrays, its even and its odd samples, each with one slot at either
+  end that holds T.800's whole-sample symmetric extension, so the edges run the same vector code as the
+  interior.
+- **The interface.** One header, `include/IrisHtj2k.hpp`, which includes only the standard library and
+  Iris-Headers' `IrisTypes.hpp`. Each function takes spans or a plain struct and returns an `Iris::Result`.
+- **Dispatch.** The kernels are compiled for the build's target (Highway's static dispatch) until the
+  dispatch to the running CPU's best target is added (DynamicDispatch_1.4).
+- **The build.** The static library `IrisHtj2k` (alias `Iris::Htj2k`), installed as the CMake package
+  `IrisHtj2k`; its dependencies are found as installed packages first, else fetched by SHA-256
+  (`cmake/dependencies.cmake`).
+
+## 3. Decisions and questions
+
+Each answer changes only by a dated amendment in its row.
+
+| Q | Question | Answer |
+|---|---|---|
+| HomeQuestion_1 | Where does the family's HTJ2K codec live? | **Decided 2026-12-11: here**, one public repository for decode and encode, CPU and GPU, since three codebases use it and it is larger than any primitive Iris-Headers carries. The reversible transforms Iris-Headers' `Iris::SIMD` held move here (KernelsMoved_1.2) |
+| LicenceQuestion_2 | Which licence? | **Decided 2026-12-12: MIT**, as every Iris repository beside it is; the moved kernels were MIT already |
+| VocabularyQuestion_3 | Does Iris-Headers change for this codec? | **Decided 2026-12-12: no.** This repository's API is its own header, included only by its consumers, and it uses Iris-Headers' shared types (`Result`, `Buffer`). Its refusals carry Iris-Headers' existing `Iris::SIMD` codes, `HeadersError::SIMD_INVALID_ARGUMENT` and `SIMD_ALLOCATION_FAILED`, under `Domain::IRIS_HEADERS`, so no domain or code is added there |
+| ScopeQuestion_4 | How much codec? | **Decided 2026-12-12: minimal functionality, maximal efficiency.** Decode first, and only what a consumer calls; the decoder is held to fewer thread-seconds than OpenJPEG 2.5.4 on the same frames (FasterThanOpenJpeg_2.5); the encoder is added when a consumer needs it |
+| PatentQuestion_5 | How are patents handled? | **Decided 2026-12-12:** they are avoided where the design allows, and the decoder follows T.814's published method, as OpenJPEG's decoder does |
+| SerialPathQuestion_6 | Is there a scalar codec beside the kernels? | **Decided 2026-12-11: no.** Every stage is a Highway kernel (CONTRIBUTING.md rule 1) |
+
+### Open questions
+
+| Q | Question | Facts |
+|---|---|---|
+| OracleQuestion_7 | Which whole-frame fixtures does the block decoder's test use? | OpenJPEG 2.5.4 decodes HTJ2K but does not encode it; OpenJPH encodes it. A fixture is a stub the test builds or a small committed codestream, never a slide |

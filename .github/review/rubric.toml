@@ -1,0 +1,103 @@
+# The review bot's rubric. The bot runs from Aptix-Bio/governance at the commit
+# .github/workflows/review.yml pins, and loads this file from Iris-HTJ2K's default branch, never from
+# the pull request under review, so a pull request cannot change the rules it is judged by. The shared
+# items come first, in the family's shared order, with the text this repository adds to each under
+# [shared_guidance]; this repository's own items follow, kept privately with its plans so that a
+# merged pull request cannot remove them, and this file holds none. One checkbox per item in the pull
+# request's "Agent review" section.
+#
+# An item passes, fails, or does not apply. A failed item with blocking = true fails the `code-review`
+# check; a failed advisory item is reported only. Changing this file changes what every later pull
+# request is held to: it is a code-owner file (.github/CODEOWNERS) and its own pull request says why.
+#
+# The family's general conventions, the shared items, and this repository's work breakdown,
+# requirement rows and errata are kept privately; the bot reads them from its own checkout. They are
+# named here by file name only.
+
+[review]
+product = "Iris-HTJ2K, the HTJ2K (ITU-T T.814) codec of the Iris family, its CPU path in Highway through Iris::SIMD, MIT-licensed"
+# This repository's own documents, read whole from the default branch; a missing one fails the review.
+reference_files = [
+    "development/ARCHITECTURE.md",
+    "development/PIPELINE.md",
+    "development/README.md",
+    "CONTRIBUTING.md",
+]
+# The family's general conventions, sent whole.
+shared_reference_files = ["style_guide.md", "ci_runners.md", "planning.md", "public_repositories.md"]
+# The shared items, in the shared order. ClinicalIntegrity applies: a decode's output is what a
+# pathologist sees in every slide decoded through it.
+shared_items = [
+    "Traceability",
+    "StyleGuide",
+    "MinimumSurface",
+    "TestsFirst",
+    "AbiAndConsumers",
+    "PublicRepository",
+    "SecurityImpact",
+    "Pipeline",
+    "DataProtection",
+    "Documentation",
+    "ClinicalIntegrity",
+    "AgentDisclosure",
+]
+# This repository's errata, sent whole; its work breakdown and requirement rows, sent as the items and
+# rows a pull request names.
+plan_reference_files = ["ERRATA.md"]
+plan_excerpt_files = ["WBS.md", "RTM.md"]
+
+[shared_guidance]
+Traceability = """
+Iris-HTJ2K's IDs are spelled out in full (`KernelsMoved_1.2`, `Transform_01`; development/README.md,
+Identifiers). The description names the work items it completes or advances, the requirement rows it
+touches, and the ARCHITECTURE.md §3 decision it implements, if any. A tick or row links a commit of this
+pull request or of `main`, `[1234567](https://github.com/Aptix-Bio/Iris-HTJ2K/commit/<full hash>)`.
+"""
+StyleGuide = """
+Iris-HTJ2K's own rules are CONTRIBUTING.md; they win where they are more specific. Its public functions
+return `Iris::Result` with Iris-Headers' `Iris::SIMD` codes under `Iris::Domain::IRIS_HEADERS`
+(CONTRIBUTING.md rule 6; ARCHITECTURE.md VocabularyQuestion_3).
+"""
+MinimumSurface = """
+Iris-Headers' `Iris::Result` and `Iris::Buffer` are reused. Highway's headers are included only by the
+kernels' sources under src/, never by include/IrisHtj2k.hpp (CONTRIBUTING.md rule 4); a library a test
+compares against is included by one test source. A stage or an option no consumer calls yet fails
+(ARCHITECTURE.md ScopeQuestion_4).
+"""
+AbiAndConsumers = """
+The consumers compile include/IrisHtj2k.hpp and link `Iris::Htj2k` from the installed CMake package
+`IrisHtj2k`; Iris-Slide takes it through a vcpkg overlay port pinned by commit. A change to the header,
+the package or target names, or a pin states under "Consumer impact" what Iris-Slide must change.
+"""
+PublicRepository = """
+Iris-HTJ2K is public under MIT. Aptix-Bio/governance may be named as the source of the review bot in
+.github/ and the documents describing the review. Iris-Core may be named as Aptix's private rendering
+engine; the scanner library is named only as a planned open-source scanner library whose plan is kept
+privately.
+"""
+Pipeline = """
+development/PIPELINE.md holds this repository's pipeline rules. Every job has a pinned Blacksmith label
+(`cmake/check_runner_labels.cmake`); `pull_request_target` appears only in review.yml, whose safety
+properties `cmake/check_review_configuration.cmake` holds; a job that needs a variable or secret checks it
+first (`cmake/require_settings.cmake`).
+"""
+ClinicalIntegrity = """
+A reversible (lossless) decode is exact: any change to a reversible stage's output fails unless the
+description shows the earlier output was wrong against the standard's equations.
+"""
+
+[trace]
+# Every tick in the work breakdown, and every requirement row at these statuses, that the pull request
+# names links the GitHub commit that did the work; a line that does not fails `item`. Both files are kept
+# privately and read from the bot's checkout. Checked by the bot itself.
+item = "Traceability"
+ticks = []
+rows = []
+row_statuses = ["Implemented", "Verified"]
+plan_ticks = ["WBS.md"]
+plan_rows = ["RTM.md"]
+
+[verification]
+# One maintainer: the pull request's author may give the final human verification until a second
+# maintainer joins.
+allow_author = true

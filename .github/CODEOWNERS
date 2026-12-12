@@ -1,0 +1,16 @@
+# Who must review what. The review bot reads the logins on the last `*` line, the line GitHub
+# applies, as the owners whose replies in a pull request's conversation may grant an exception to a
+# rubric item. The bot is never a code owner. When a second maintainer joins, add them here.
+
+*                                   @ryanlandvater
+
+# The rules and the workflows that enforce them, named explicitly so that a later, narrower owner
+# line above can never take them out of the maintainer's hands.
+/.github/review/                    @ryanlandvater
+/.github/workflows/                 @ryanlandvater
+/.github/CODEOWNERS                 @ryanlandvater
+/cmake/                             @ryanlandvater
+/development/ARCHITECTURE.md        @ryanlandvater
+/development/PIPELINE.md            @ryanlandvater
+/development/README.md              @ryanlandvater
+/CONTRIBUTING.md                    @ryanlandvater
