@@ -1,0 +1,77 @@
+# RTM Pipeline_01, Build_01 (development/PIPELINE.md, rules 1 to 7): every pull request that is not a
+# draft is checked and its tests run on every cell; nothing runs on a branch push, since runner minutes
+# are billed and a pull request is where a result is wanted.
+#
+# Every job runs on a Blacksmith runner at the labels documented in
+# https://docs.blacksmith.sh/blacksmith-runners/overview (read 2026-11-24 for Iris-Headers' identical
+# rule): Linux on blacksmith-2vcpu-ubuntu-2404, Windows on blacksmith-2vcpu-windows-2025 (Visual Studio
+# Build Tools 2022 with the ClangCL toolset and MSVC's cl), macOS on blacksmith-6vcpu-macos-15.
+# cmake/check_runner_labels.cmake fails on any other label.
+name: ci
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workflow-rules:
+    name: Workflow rules (runner labels, review configuration)
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every job on a pinned Blacksmith runner
+        run: cmake -P cmake/check_runner_labels.cmake
+      - name: The review bot's workflow keeps its safety properties
+        run: cmake -P cmake/check_review_configuration.cmake
+
+  tests:
+    name: Tests (${{ matrix.os }}, ${{ matrix.compiler }})
+    needs: workflow-rules
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: blacksmith-2vcpu-ubuntu-2404, compiler: clang, configure: "-G Ninja -DCMAKE_CXX_COMPILER=clang++" }
+          - { os: blacksmith-2vcpu-ubuntu-2404, compiler: gcc, configure: "-G Ninja -DCMAKE_CXX_COMPILER=g++" }
+          - { os: blacksmith-6vcpu-macos-15, compiler: clang, configure: "-G Ninja -DCMAKE_CXX_COMPILER=clang++" }
+          # The default Visual Studio generator, with its ClangCL toolset and with MSVC's cl, the two
+          # Windows compilers users build open-source consumers with.
+          - { os: blacksmith-2vcpu-windows-2025, compiler: clang-cl, configure: "-T ClangCL" }
+          - { os: blacksmith-2vcpu-windows-2025, compiler: cl, configure: "-A x64" }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Ninja (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends ninja-build
+      # Every dependency fetched at its pin (rule 6): no cell has them installed, and an image's package
+      # could differ from the pin.
+      - name: Build and run every test
+        env:
+          CONFIGURE: ${{ matrix.configure }}
+        run: |
+          # shellcheck disable=SC2086  # CONFIGURE is a list of flags from the matrix
+          cmake -S . -B build $CONFIGURE -DCMAKE_BUILD_TYPE=Release -DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER
+          cmake --build build --config Release
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error
