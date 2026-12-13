@@ -38,10 +38,12 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <IrisTypes.hpp>
 
 #include "IrisHtj2k.hpp"
+#include "IrisHtj2kShaderHtCleanup.hpp"
 #include "IrisHtj2kShaderInverseColour.hpp"
 
 namespace Iris {
@@ -220,6 +222,108 @@ inline constexpr auto record_inverse_colour =
     return device.dispatch(Dispatch<Device>{.pipeline       = pipeline,
                                             .groups         = {groups, 1, 1},
                                             .push_constants = std::as_bytes(std::span(&pixels, 1)),
+                                            .buffers        = bound});
+};
+
+// ---------------------------------------------------------------------------------------------------
+// The HT cleanup stage (RTM Device_03): every code block of a batch of frames, one invocation each.
+// ---------------------------------------------------------------------------------------------------
+
+/// One code block as the HT cleanup shader reads it: its cleanup segment (a byte offset into the codestream
+/// buffer and Lcup, 0 for a block no packet includes, whose samples are written 0), its size, its band's
+/// bit-planes, its first sample in the plane buffer (in samples) and the plane's row pitch (in samples).
+struct CleanupBlock {
+    std::uint32_t offset       = 0;
+    std::uint32_t length       = 0;
+    std::uint32_t size         = 0;   ///< width | height << 16
+    std::uint32_t bit_planes   = 0;   ///< missing MSBs | Kmax << 8
+    std::uint32_t first_sample = 0;
+    std::uint32_t stride       = 0;
+    std::uint32_t reserved[2]  = {0, 0};
+};
+static_assert(sizeof(CleanupBlock) == 8 * WORD_BYTES, "a block is the shader's BLOCK_WORDS words");
+
+/// What the shader writes for each block: decoded, or why not, as Detail::decode_cleanup would refuse it.
+enum class CleanupStatus : std::uint32_t { DECODED = 0, SEGMENT = 1, EXPONENT = 2, OVERRUN = 3, BLOCK = 4 };
+
+/// The CxtVLC and U-VLC tables the shader reads (T.814 Annex C, Table 3), the CPU decoder's own, as words:
+/// the first quad row's 1024 VLC entries, the other rows' 1024, then each U-VLC table's 320.
+[[nodiscard]] std::span<const std::uint32_t> ht_cleanup_tables () noexcept;
+
+/// A frame's size, origin and levels, as the stages after the cleanup need them.
+struct CleanupFrame {
+    std::uint32_t width = 0, height = 0, x0 = 0, y0 = 0, levels = 0;
+};
+
+/**
+ * @brief Appends a frame's code blocks (the subset decode_frame decodes) to `blocks`, for a codestream that lies
+ * at byte `codestream_offset` of the codestream buffer and planes that start at sample `plane_offset` of the plane
+ * buffer: its three components' planes one after another, `width` samples a row, in the wavelet's layout.
+ * @return Success with `frame` filled; a failure as decode_frame's, with `blocks` unchanged.
+ */
+[[nodiscard]] Result append_cleanup_blocks (std::span<const std::uint8_t> codestream, std::uint32_t codestream_offset,
+                                            std::uint32_t plane_offset, std::vector<CleanupBlock>& blocks,
+                                            CleanupFrame& frame) noexcept;
+
+/// The buffers of the HT cleanup stage: the codestreams (bytes, four a word), `block_count` CleanupBlock
+/// entries, the words of ht_cleanup_tables(), the planes (int32_t samples), and a CleanupStatus a block.
+template <DeviceTypes Device>
+struct CleanupBuffers {
+    const typename Device::Buffer& codestream;
+    const typename Device::Buffer& blocks;
+    const typename Device::Buffer& tables;
+    const typename Device::Buffer& planes;
+    const typename Device::Buffer& status;
+    std::uint32_t                  block_count = 0;
+};
+/// The most blocks one dispatch decodes, and the stage's buffers.
+constexpr std::uint32_t HT_CLEANUP_BLOCKS_MAX = Shaders::HT_CLEANUP_WORKGROUP * WORKGROUPS_MAX;
+constexpr std::size_t   HT_CLEANUP_BUFFERS    = 5;
+
+/// The HT cleanup stage's pipeline, made once per device.
+inline constexpr auto make_ht_cleanup =
+    []<RecordingDevice Device>(Device& device, std::optional<typename Device::Pipeline>& pipeline) noexcept -> Result {
+    return device.create_pipeline(PipelineDesc{.spirv               = Shaders::HT_CLEANUP,
+                                               .entry               = "main",
+                                               .buffers             = HT_CLEANUP_BUFFERS,
+                                               .push_constant_bytes = WORD_BYTES},
+                                  pipeline);
+};
+
+/**
+ * @brief Records the HT cleanup pass (T.814 7.3) of `block_count` code blocks, the GPU form of the CPU block
+ * decoder, which it equals sample for sample: each block's samples written into the planes, and its CleanupStatus.
+ *
+ * @param device The device recording it. @param pipeline From make_ht_cleanup on `device`.
+ * @param buffers Made by `device`. Every block's segment lies within `codestream` and its samples within `planes`,
+ * as append_cleanup_blocks lays them out; `blocks` holds `block_count` blocks, `tables` the words of
+ * ht_cleanup_tables(), `status` a word a block; `block_count` from 1 to HT_CLEANUP_BLOCKS_MAX.
+ * @return Success; a failure with HeadersError::SIMD_INVALID_ARGUMENT naming the value when a buffer is too short
+ * or `block_count` is out of range, or the device's failure.
+ */
+inline constexpr auto record_ht_cleanup =
+    []<RecordingDevice Device>(Device& device, const typename Device::Pipeline& pipeline,
+                               const CleanupBuffers<Device>& buffers) noexcept -> Result {
+    const std::uint32_t count = buffers.block_count;
+    if (count == 0 || count > HT_CLEANUP_BLOCKS_MAX) {
+        return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT,
+                               "HT cleanup of " + std::to_string(count) + " blocks, outside 1 to " + std::to_string(HT_CLEANUP_BLOCKS_MAX));
+    }
+    const std::array<const typename Device::Buffer*, HT_CLEANUP_BUFFERS> bound{&buffers.codestream, &buffers.blocks, &buffers.tables,
+                                                                             &buffers.planes, &buffers.status};
+    const std::array<std::uint64_t, HT_CLEANUP_BUFFERS> needed{WORD_BYTES, std::uint64_t{count} * sizeof(CleanupBlock),
+                                                               ht_cleanup_tables().size_bytes(), WORD_BYTES,
+                                                               std::uint64_t{count} * WORD_BYTES};
+    for (std::size_t at = 0; at < bound.size(); ++at) {
+        if (bound[at]->bytes() >= needed[at]) continue;
+        return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT,
+                               "HT cleanup buffer " + std::to_string(at) + " of " + std::to_string(bound[at]->bytes()) +
+                               " bytes, below the " + std::to_string(needed[at]) + " that " + std::to_string(count) + " blocks need");
+    }
+    const std::uint32_t groups = (count + Shaders::HT_CLEANUP_WORKGROUP - 1) / Shaders::HT_CLEANUP_WORKGROUP;
+    return device.dispatch(Dispatch<Device>{.pipeline       = pipeline,
+                                            .groups         = {groups, 1, 1},
+                                            .push_constants = std::as_bytes(std::span(&count, 1)),
                                             .buffers        = bound});
 };
 

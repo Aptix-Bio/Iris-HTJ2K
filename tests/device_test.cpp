@@ -2,7 +2,7 @@
  * @file device_test.cpp
  * @brief The device layer (IrisHtj2kDevice.hpp) on the Vulkan device this machine offers.
  *
- * RTM Device_01, Device_02
+ * RTM Device_01, Device_02, Device_03
  *
  * Every case but the last makes the rudimentary Vulkan device with the Khronos validation layer and
  * requires that it reported no error. A machine with no Vulkan device, or without the layer, fails
@@ -30,6 +30,7 @@
 
 #include "IrisHtj2k.hpp"
 #include "IrisHtj2kDevice.hpp"
+#include "../src/IrisHtj2kBlock.hpp"
 
 using namespace Iris::Htj2k;
 using Device = VulkanDevice_t;
@@ -282,4 +283,98 @@ TEST_CASE("With no Vulkan driver the device is not made and a warning says why",
     REQUIRE(made.is_warning());
     REQUIRE(device == nullptr);
     REQUIRE(made.message.find("no Vulkan") != std::string::npos);
+}
+
+// RTM Device_03: the HT cleanup stage against the CPU block decoder. The segments are decode_test.cpp's known
+// answers: a 2 x 2 block of one significant sample at bit-plane 2 (so -6), a 64 x 64 block whose MEL events are
+// all 0, and a block no packet includes, each written over samples that start as 7 so every write shows.
+namespace {
+struct CleanupCase {
+    std::vector<std::uint8_t> codestream;   // the segments back to back, padded to a word
+    std::vector<CleanupBlock> blocks;
+    std::uint32_t             samples = 0;
+};
+CleanupCase cleanup_case ()
+{
+    CleanupCase made;
+    made.codestream = {0x01, 0x62, 0x00, 0xF2, 0x00, 0x00, 0x00, 0x00};
+    made.blocks.push_back({.offset = 0, .length = 3, .size = 2 | (2u << 16), .bit_planes = 0 | (3u << 8), .first_sample = 0, .stride = 2});
+    made.blocks.push_back({.offset = 3, .length = 2, .size = 64 | (64u << 16), .bit_planes = 9 | (10u << 8), .first_sample = 4, .stride = 64});
+    made.blocks.push_back({.offset = 0, .length = 0, .size = 5 | (3u << 16), .bit_planes = 9 | (10u << 8), .first_sample = 4 + 4096, .stride = 5});
+    made.samples = 4 + 4096 + 15;
+    return made;
+}
+std::vector<std::byte> raw_bytes (const void* data, std::size_t size)
+{
+    std::vector<std::byte> bytes((size + 3) / 4 * 4);
+    std::memcpy(bytes.data(), data, size);
+    return bytes;
+}
+/// The stage run on `device`: the planes and each block's status, read back.
+std::pair<std::vector<std::int32_t>, std::vector<std::uint32_t>> gpu_cleanup (Device& device, const CleanupCase& test)
+{
+    std::optional<Device::Pipeline> pipeline;
+    REQUIRE(make_ht_cleanup(device, pipeline).succeeded());
+    const auto count = static_cast<std::uint32_t>(test.blocks.size());
+    const auto plane_bytes = test.samples * static_cast<std::uint32_t>(sizeof(std::int32_t));
+    const Device::Buffer codestream = made_buffer(device, static_cast<std::uint32_t>(test.codestream.size()), Memory::DEVICE_LOCAL);
+    const Device::Buffer blocks = made_buffer(device, count * static_cast<std::uint32_t>(sizeof(CleanupBlock)), Memory::DEVICE_LOCAL);
+    const Device::Buffer tables = made_buffer(device, static_cast<std::uint32_t>(ht_cleanup_tables().size_bytes()), Memory::DEVICE_LOCAL);
+    const Device::Buffer planes = made_buffer(device, plane_bytes, Memory::DEVICE_LOCAL);
+    const Device::Buffer status = made_buffer(device, count * WORD_BYTES, Memory::DEVICE_LOCAL);
+    const Device::Buffer planes_host = made_buffer(device, plane_bytes, Memory::HOST_COHERENT);
+    const Device::Buffer status_host = made_buffer(device, count * WORD_BYTES, Memory::HOST_COHERENT);
+    REQUIRE(device.write_buffer(codestream, 0, raw_bytes(test.codestream.data(), test.codestream.size())).succeeded());
+    REQUIRE(device.write_buffer(blocks, 0, raw_bytes(test.blocks.data(), test.blocks.size() * sizeof(CleanupBlock))).succeeded());
+    REQUIRE(device.write_buffer(tables, 0, raw_bytes(ht_cleanup_tables().data(), ht_cleanup_tables().size_bytes())).succeeded());
+    REQUIRE(device.write_buffer(planes, 0, bytes_of(std::vector<std::int32_t>(test.samples, 7))).succeeded());
+    const Iris::Result recorded = record_ht_cleanup(device, *pipeline, CleanupBuffers<Device>{codestream, blocks, tables, planes, status, count});
+    INFO(recorded.message);
+    REQUIRE(recorded.succeeded());
+    REQUIRE(device.copy_buffer(planes, planes_host).succeeded());
+    REQUIRE(device.copy_buffer(status, status_host).succeeded());
+    require_flushed(device);
+    std::span<const std::byte> read;
+    std::vector<std::int32_t> samples(test.samples);
+    REQUIRE(device.mapped(planes_host, read).succeeded());
+    std::memcpy(samples.data(), read.data(), samples.size() * sizeof(std::int32_t));
+    std::vector<std::uint32_t> statuses(count);
+    REQUIRE(device.mapped(status_host, read).succeeded());
+    std::memcpy(statuses.data(), read.data(), statuses.size() * sizeof(std::uint32_t));
+    return {samples, statuses};
+}
+} // namespace
+
+TEST_CASE("The HT cleanup stage on the GPU equals the CPU block decoder sample for sample", "[Device_03]")
+{
+    const VulkanDevice device = made_device();
+    const CleanupCase test = cleanup_case();
+    // The CPU's samples: each block decoded where it lies, the block with no bytes left as zeros.
+    std::vector<std::int32_t> expected(test.samples, 0);
+    for (const CleanupBlock& block : test.blocks) {
+        if (block.length == 0) continue;
+        const std::span<const std::uint8_t> segment(test.codestream.data() + block.offset, block.length);
+        REQUIRE(Iris::Htj2k::Detail::decode_cleanup(segment, block.bit_planes & 0xFF, block.bit_planes >> 8, block.size & 0xFFFF,
+                                                    block.size >> 16, expected.data() + block.first_sample, block.stride).succeeded());
+    }
+    REQUIRE(expected[0] == -6);
+    const auto [samples, statuses] = gpu_cleanup(*device, test);
+    CHECK(samples == expected);
+    CHECK(statuses == std::vector<std::uint32_t>(test.blocks.size(), static_cast<std::uint32_t>(CleanupStatus::DECODED)));
+    CHECK(device->validation_errors() == 0);
+}
+
+TEST_CASE("The HT cleanup stage reports a block the CPU refuses, and why", "[Device_03]")
+{
+    const VulkanDevice device = made_device();
+    CleanupCase test = cleanup_case();
+    test.codestream = {0x00, 0x0F, 0x01, 0x00};   // Scup 31 in a segment of 3 bytes
+    test.blocks.resize(2);
+    test.blocks[0].length = 3;
+    test.blocks[1] = {.offset = 0, .length = 3, .size = 2 | (2u << 16), .bit_planes = 3 | (3u << 8), .first_sample = 4, .stride = 2};
+    test.samples = 8;
+    const auto [samples, statuses] = gpu_cleanup(*device, test);
+    CHECK(statuses[0] == static_cast<std::uint32_t>(CleanupStatus::SEGMENT));
+    CHECK(statuses[1] == static_cast<std::uint32_t>(CleanupStatus::BLOCK));   // 3 missing bit-planes of 3
+    CHECK(device->validation_errors() == 0);
 }

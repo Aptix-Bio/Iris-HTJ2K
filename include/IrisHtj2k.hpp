@@ -115,5 +115,48 @@ struct WaveletPlane {
                                                 std::uint32_t channels) noexcept;
 
 } // namespace SIMD
+
+namespace Htj2k {
+
+/// What a frame's main header says (T.800 A.5 and A.6).
+struct FrameInfo {
+    std::uint32_t width      = 0;
+    std::uint32_t height     = 0;
+    std::uint32_t components = 0;
+    std::uint32_t bit_depth  = 0;
+    std::uint32_t levels     = 0;   ///< Decomposition levels.
+};
+
+/**
+ * @brief Reads a codestream's main header. RTM Codestream_01
+ *
+ * @param codestream The frame's codestream, from its SOC marker.
+ * @param info Its size, components, depth and decomposition levels.
+ * @return Success; a failure with HeadersError::SIMD_INVALID_ARGUMENT naming the marker or field the header
+ * breaks, or one decode_frame refuses before its data: more than one tile, quality layer or precinct a
+ * resolution, a subsampled component, a code block that is not HT, the 9/7 wavelet, quantization, or COC, QCC,
+ * RGN, POC or PPM.
+ */
+[[nodiscard]] Result read_frame_info (std::span<const std::uint8_t> codestream, FrameInfo& info) noexcept;
+
+/**
+ * @brief Decodes a lossless HTJ2K frame (ITU-T T.814) to interleaved 8-bit pixels. RTM FrameDecode_01
+ *
+ * The frame is the subset whole-slide DICOM frames use: one tile in one tile-part, one quality layer, one
+ * precinct a resolution, three 8-bit unsigned components joined by the reversible colour transform, the 5/3
+ * wavelet at any number of levels, any progression order, and HT code blocks of a cleanup pass alone. Each
+ * thread keeps its working memory between frames.
+ *
+ * @param codestream The frame's codestream, from its SOC marker; zero bytes may follow its EOC.
+ * @param pixels The frame's pixels, row after row, `channels` bytes a pixel: at least width x height x channels.
+ * @param channels 3 (RGB) or 4 (RGBA, alpha written 255).
+ * @return Success; a failure with HeadersError::SIMD_INVALID_ARGUMENT naming the marker, field or code block
+ * the frame breaks or that lies outside the subset, or with SIMD_ALLOCATION_FAILED when working memory cannot
+ * be had. On failure the pixels hold no defined values.
+ */
+[[nodiscard]] Result decode_frame (std::span<const std::uint8_t> codestream, std::span<std::uint8_t> pixels,
+                                   std::uint32_t channels) noexcept;
+
+} // namespace Htj2k
 } // namespace Iris
 #endif // IrisHtj2k_hpp

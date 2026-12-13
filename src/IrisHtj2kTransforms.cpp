@@ -13,7 +13,8 @@
  * dependency. Floor division is an arithmetic right shift (Highway's ShiftRight on signed lanes),
  * never a division, which would round a negative value toward zero.
  *
- * Statically dispatched to the build's target until DynamicDispatch_1.4.
+ * Compiled for every attainable target (foreach_target.h) and chosen at run time (HWY_DYNAMIC_DISPATCH), so a
+ * build for a baseline CPU runs its widest vectors on the CPU it finds (DynamicDispatch_1.4).
  *
  * Moved 2026-12-12 (KernelsMoved_1.2) from Iris-Headers, where they were written as
  * priv/IrisSIMDHtj2k.hpp, src/IrisSIMDHtj2k.cpp and tests/simd_htj2k_test.cpp (merged in its commit
@@ -22,6 +23,13 @@
  *
  * Copyright (c) 2026 Aptix Bio. Licensed under the MIT license.
  */
+#ifndef HWY_COMPILE_ALL_ATTAINABLE
+#define HWY_COMPILE_ALL_ATTAINABLE
+#endif
+#undef HWY_TARGET_INCLUDE
+#define HWY_TARGET_INCLUDE "IrisHtj2kTransforms.cpp"
+#include <hwy/foreach_target.h>   // must come before highway.h
+
 #include "IrisHtj2k.hpp"
 
 #include <algorithm>
@@ -311,7 +319,7 @@ inline Span level_span (std::uint64_t origin, std::uint64_t size, std::uint32_t 
     return {(origin + scale - 1) / scale, (origin + size + scale - 1) / scale};
 }
 
-void forward_53 (const WaveletPlane& plane, std::uint32_t levels, std::int32_t* scratch) noexcept
+void forward_53 (const WaveletPlane& plane, std::uint32_t levels, std::int32_t* scratch)
 {
     for (std::uint32_t level = 1; level <= levels; ++level) {
         const Span across = level_span(plane.x0, plane.width, level), down = level_span(plane.y0, plane.height, level);
@@ -323,7 +331,7 @@ void forward_53 (const WaveletPlane& plane, std::uint32_t levels, std::int32_t* 
     }
 }
 
-void inverse_53 (const WaveletPlane& plane, std::uint32_t levels, std::int32_t* scratch) noexcept
+void inverse_53 (const WaveletPlane& plane, std::uint32_t levels, std::int32_t* scratch)
 {
     for (std::uint32_t level = levels; level >= 1; --level) {
         const Span across = level_span(plane.x0, plane.width, level), down = level_span(plane.y0, plane.height, level);
@@ -404,11 +412,11 @@ void inverse_colour (const std::int32_t* y0, const std::int32_t* y1, const std::
     std::memcpy(pixels + whole * Channels, out, rest * Channels);
 }
 
-void forward_colour_rgb (const std::uint8_t* p, std::size_t n, std::int32_t* a, std::int32_t* b, std::int32_t* c) noexcept { forward_colour<COLOUR_CHANNELS_RGB>(p, n, a, b, c); }
-void forward_colour_rgba (const std::uint8_t* p, std::size_t n, std::int32_t* a, std::int32_t* b, std::int32_t* c) noexcept { forward_colour<COLOUR_CHANNELS_RGBA>(p, n, a, b, c); }
-void inverse_colour_rgb (const std::int32_t* a, const std::int32_t* b, const std::int32_t* c, std::uint8_t* p, std::size_t n) noexcept { inverse_colour<COLOUR_CHANNELS_RGB>(a, b, c, p, n); }
-void inverse_colour_rgba (const std::int32_t* a, const std::int32_t* b, const std::int32_t* c, std::uint8_t* p, std::size_t n) noexcept { inverse_colour<COLOUR_CHANNELS_RGBA>(a, b, c, p, n); }
-std::size_t scratch_values (std::size_t width, std::size_t height) noexcept { return stack_values(width, height); }
+void forward_colour_rgb (const std::uint8_t* p, std::size_t n, std::int32_t* a, std::int32_t* b, std::int32_t* c) { forward_colour<COLOUR_CHANNELS_RGB>(p, n, a, b, c); }
+void forward_colour_rgba (const std::uint8_t* p, std::size_t n, std::int32_t* a, std::int32_t* b, std::int32_t* c) { forward_colour<COLOUR_CHANNELS_RGBA>(p, n, a, b, c); }
+void inverse_colour_rgb (const std::int32_t* a, const std::int32_t* b, const std::int32_t* c, std::uint8_t* p, std::size_t n) { inverse_colour<COLOUR_CHANNELS_RGB>(a, b, c, p, n); }
+void inverse_colour_rgba (const std::int32_t* a, const std::int32_t* b, const std::int32_t* c, std::uint8_t* p, std::size_t n) { inverse_colour<COLOUR_CHANNELS_RGBA>(a, b, c, p, n); }
+std::size_t scratch_values (std::size_t width, std::size_t height) { return stack_values(width, height); }
 
 } // namespace
 } // namespace HWY_NAMESPACE
@@ -419,6 +427,13 @@ HWY_AFTER_NAMESPACE();
 #if HWY_ONCE
 namespace Iris {
 namespace SIMD {
+HWY_EXPORT(forward_53);
+HWY_EXPORT(inverse_53);
+HWY_EXPORT(forward_colour_rgb);
+HWY_EXPORT(forward_colour_rgba);
+HWY_EXPORT(inverse_colour_rgb);
+HWY_EXPORT(inverse_colour_rgba);
+HWY_EXPORT(scratch_values);
 namespace {
 Result refused (const std::string& message) noexcept
 {
@@ -443,7 +458,7 @@ Result with_scratch (const WaveletPlane& plane, std::uint32_t levels, Transform&
 {
     const Result checked = check_plane(plane, levels);
     if (checked.failed() || levels == 0 || plane.width == 0 || plane.height == 0) return checked;
-    const std::size_t values = HWY_STATIC_DISPATCH(scratch_values)(plane.width, plane.height);
+    const std::size_t values = HWY_DYNAMIC_DISPATCH(scratch_values)(plane.width, plane.height);
     const auto scratch = hwy::AllocateAligned<std::int32_t>(values);   // null, not a throw, when refused
     if (!scratch)
         return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_ALLOCATION_FAILED,
@@ -472,7 +487,7 @@ Result check_colour (std::size_t bytes, std::uint32_t channels, std::size_t comp
 Result forward_reversible_53 (const WaveletPlane& plane, std::uint32_t levels) noexcept
 {
     return with_scratch(plane, levels, [&plane, levels](std::int32_t* scratch) {
-        HWY_STATIC_DISPATCH(forward_53)(plane, levels, scratch);
+        HWY_DYNAMIC_DISPATCH(forward_53)(plane, levels, scratch);
     });
 }
 
@@ -480,7 +495,7 @@ Result forward_reversible_53 (const WaveletPlane& plane, std::uint32_t levels) n
 Result inverse_reversible_53 (const WaveletPlane& plane, std::uint32_t levels) noexcept
 {
     return with_scratch(plane, levels, [&plane, levels](std::int32_t* scratch) {
-        HWY_STATIC_DISPATCH(inverse_53)(plane, levels, scratch);
+        HWY_DYNAMIC_DISPATCH(inverse_53)(plane, levels, scratch);
     });
 }
 
@@ -491,8 +506,8 @@ Result forward_reversible_colour (std::span<const std::uint8_t> pixels, std::uin
     std::size_t count = 0;
     const Result checked = check_colour(pixels.size(), channels, std::min({y0.size(), y1.size(), y2.size()}), count);
     if (checked.failed()) return checked;
-    if (channels == COLOUR_CHANNELS_RGBA) HWY_STATIC_DISPATCH(forward_colour_rgba)(pixels.data(), count, y0.data(), y1.data(), y2.data());
-    else HWY_STATIC_DISPATCH(forward_colour_rgb)(pixels.data(), count, y0.data(), y1.data(), y2.data());
+    if (channels == COLOUR_CHANNELS_RGBA) HWY_DYNAMIC_DISPATCH(forward_colour_rgba)(pixels.data(), count, y0.data(), y1.data(), y2.data());
+    else HWY_DYNAMIC_DISPATCH(forward_colour_rgb)(pixels.data(), count, y0.data(), y1.data(), y2.data());
     return Result::success();
 }
 
@@ -503,8 +518,8 @@ Result inverse_reversible_colour (std::span<const std::int32_t> y0, std::span<co
     std::size_t count = 0;
     const Result checked = check_colour(pixels.size(), channels, std::min({y0.size(), y1.size(), y2.size()}), count);
     if (checked.failed()) return checked;
-    if (channels == COLOUR_CHANNELS_RGBA) HWY_STATIC_DISPATCH(inverse_colour_rgba)(y0.data(), y1.data(), y2.data(), pixels.data(), count);
-    else HWY_STATIC_DISPATCH(inverse_colour_rgb)(y0.data(), y1.data(), y2.data(), pixels.data(), count);
+    if (channels == COLOUR_CHANNELS_RGBA) HWY_DYNAMIC_DISPATCH(inverse_colour_rgba)(y0.data(), y1.data(), y2.data(), pixels.data(), count);
+    else HWY_DYNAMIC_DISPATCH(inverse_colour_rgb)(y0.data(), y1.data(), y2.data(), pixels.data(), count);
     return Result::success();
 }
 } // namespace SIMD
