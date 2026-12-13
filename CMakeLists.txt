@@ -64,6 +64,86 @@ target_link_libraries(IrisHtj2k PUBLIC Iris::IrisHeaders PRIVATE hwy::hwy)
 target_compile_options(IrisHtj2k PRIVATE ${IRIS_HTJ2K_WARNINGS})
 set_target_properties(IrisHtj2k PROPERTIES EXPORT_NAME Htj2k)
 
+# The device layer (IrisHtj2kDevice.hpp; RTM Device_01, Device_02): the GPU stages' shaders, compiled
+# from Slang to SPIR-V and embedded in a header, and the rudimentary Vulkan device that runs them.
+# Off by default until the CI cells carry Slang's compiler and a Vulkan driver, so a consumer's build,
+# Iris-Slide's port among them, is unchanged by it.
+option(IRIS_HTJ2K_GPU "Build the GPU stages and the rudimentary Vulkan device" OFF)
+if(IRIS_HTJ2K_GPU)
+    # Sources only: neither project's own CMake runs (SOURCE_SUBDIR names no directory of theirs).
+    FetchContent_Declare(VulkanHeaders
+        URL      https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/${IRIS_HTJ2K_DEP_VULKAN_HEADERS}.tar.gz
+        URL_HASH SHA256=${IRIS_HTJ2K_DEP_VULKAN_HEADERS_SHA256}
+        SOURCE_SUBDIR none
+        SYSTEM
+        FIND_PACKAGE_ARGS CONFIG)
+    FetchContent_Declare(volk
+        URL      https://github.com/zeux/volk/archive/refs/tags/${IRIS_HTJ2K_DEP_VOLK}.tar.gz
+        URL_HASH SHA256=${IRIS_HTJ2K_DEP_VOLK_SHA256}
+        SOURCE_SUBDIR none
+        SYSTEM
+        FIND_PACKAGE_ARGS CONFIG)
+    FetchContent_MakeAvailable(VulkanHeaders volk)
+    add_library(IrisHtj2kVulkanSources INTERFACE)
+    if(TARGET Vulkan::Headers)
+        target_link_libraries(IrisHtj2kVulkanSources INTERFACE Vulkan::Headers)
+    else()
+        target_include_directories(IrisHtj2kVulkanSources SYSTEM INTERFACE ${vulkanheaders_SOURCE_DIR}/include)
+    endif()
+    if(TARGET volk::volk_headers)
+        target_link_libraries(IrisHtj2kVulkanSources INTERFACE volk::volk_headers)
+    else()
+        target_include_directories(IrisHtj2kVulkanSources SYSTEM INTERFACE ${volk_SOURCE_DIR})
+    endif()
+
+    # slangc, a host tool: the Vulkan SDK's, or one on PATH, at the pinned release.
+    find_program(IRIS_HTJ2K_SLANGC slangc HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
+    if(NOT IRIS_HTJ2K_SLANGC)
+        message(FATAL_ERROR "IRIS_HTJ2K_GPU needs Slang's compiler, slangc ${IRIS_HTJ2K_DEP_SLANG}: searched PATH and "
+                            "VULKAN_SDK ('$ENV{VULKAN_SDK}'). Install it, or configure with -DIRIS_HTJ2K_GPU=OFF.")
+    endif()
+    execute_process(COMMAND ${IRIS_HTJ2K_SLANGC} -v OUTPUT_VARIABLE slang_version ERROR_VARIABLE slang_version
+                    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_STRIP_TRAILING_WHITESPACE)
+    if(NOT slang_version STREQUAL IRIS_HTJ2K_DEP_SLANG)
+        message(FATAL_ERROR "${IRIS_HTJ2K_SLANGC} is Slang '${slang_version}'; the shaders are pinned to ${IRIS_HTJ2K_DEP_SLANG}")
+    endif()
+
+    # Each stage's shader: Slang to SPIR-V, then its words into a header of their own.
+    set(IRIS_HTJ2K_GENERATED ${CMAKE_CURRENT_BINARY_DIR}/generated)
+    # The inverse colour stage: its workgroup and pixels an invocation defined here once, for slangc
+    # and for the header's constants alike.
+    set(inverse_colour_constants WORKGROUP=64 PIXELS_AN_INVOCATION=4)
+    set(spirv ${IRIS_HTJ2K_GENERATED}/inverse_colour.spv)
+    set(shader_headers ${IRIS_HTJ2K_GENERATED}/IrisHtj2kShaderInverseColour.hpp)
+    list(TRANSFORM inverse_colour_constants PREPEND "-D" OUTPUT_VARIABLE slang_defines)
+    add_custom_command(OUTPUT ${spirv}
+        COMMAND ${IRIS_HTJ2K_SLANGC} ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/inverse_colour.slang ${slang_defines}
+                -target spirv -profile spirv_1_3 -stage compute -entry main -O2 -o ${spirv}
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/inverse_colour.slang
+        COMMENT "slangc inverse_colour.slang"
+        VERBATIM)
+    add_custom_command(OUTPUT ${shader_headers}
+        COMMAND ${CMAKE_COMMAND} -DSPIRV=${spirv} -DNAME=INVERSE_COLOUR -DOUTPUT=${shader_headers}
+                "-DCONSTANTS=${inverse_colour_constants}" -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spirv.cmake
+        DEPENDS ${spirv} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spirv.cmake
+        VERBATIM)
+    add_custom_target(IrisHtj2kShaders DEPENDS ${shader_headers})
+
+    target_sources(IrisHtj2k PRIVATE src/IrisHtj2kVulkan.cpp)
+    # Vulkan's structures are filled by designated initializers that leave pNext and every field not
+    # needed at its zero default, the API's own idiom; Clang's -Wmissing-designated-field-initializers
+    # (in its -Wextra, and under ClangCL's /W4) would refuse each one, so it is turned off for this
+    # one source. AppleClang matches too.
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set_source_files_properties(src/IrisHtj2kVulkan.cpp PROPERTIES COMPILE_OPTIONS "-Wno-missing-designated-field-initializers")
+    endif()
+    add_dependencies(IrisHtj2k IrisHtj2kShaders)
+    target_include_directories(IrisHtj2k PUBLIC $<BUILD_INTERFACE:${IRIS_HTJ2K_GENERATED}>)
+    # Compile-time only, so nothing of Vulkan enters the library's link interface; volk opens the
+    # loader at run time, through dlopen where the platform needs a library for it.
+    target_link_libraries(IrisHtj2k PRIVATE $<BUILD_INTERFACE:IrisHtj2kVulkanSources> PUBLIC ${CMAKE_DL_LIBS})
+endif()
+
 if(IRIS_HTJ2K_BUILD_TESTS)
     FetchContent_Declare(Catch2
         URL      https://github.com/catchorg/Catch2/archive/refs/tags/v${IRIS_HTJ2K_DEP_CATCH2}.tar.gz
@@ -78,9 +158,36 @@ if(IRIS_HTJ2K_BUILD_TESTS)
     include(Catch)
     # RTM Transform_01, Transform_02: the kernels against T.800's equations.
     add_executable(IrisHtj2kTests tests/transforms_test.cpp)
+    # RTM Device_01, Device_02: the device layer, on the device this machine offers.
+    if(IRIS_HTJ2K_GPU)
+        target_sources(IrisHtj2kTests PRIVATE tests/device_test.cpp)
+    endif()
     target_link_libraries(IrisHtj2kTests PRIVATE Iris::Htj2k Catch2::Catch2WithMain)
     target_compile_options(IrisHtj2kTests PRIVATE ${IRIS_HTJ2K_WARNINGS})
-    catch_discover_tests(IrisHtj2kTests)
+    # The device tests run under the Khronos validation layer: the Vulkan SDK's, added to the loader's
+    # search where VULKAN_SDK names one, since a system loader lists only the layers registered with it.
+    set(test_environment "")
+    # The SDK keeps its layer manifests in Bin on Windows and in share/vulkan/explicit_layer.d elsewhere.
+    if(IRIS_HTJ2K_GPU AND DEFINED ENV{VULKAN_SDK})
+        file(TO_CMAKE_PATH "$ENV{VULKAN_SDK}" vulkan_sdk)
+        if(WIN32)
+            set(test_environment "VK_ADD_LAYER_PATH=${vulkan_sdk}/Bin")
+        else()
+            set(test_environment "VK_ADD_LAYER_PATH=${vulkan_sdk}/share/vulkan/explicit_layer.d")
+        endif()
+    endif()
+    # Every case waits only through a bound (a device test's flush waits at most 10 s); the timeout
+    # bounds the whole case too, so no test hangs a cell.
+    catch_discover_tests(IrisHtj2kTests PROPERTIES ENVIRONMENT "${test_environment}" TIMEOUT 180)
+    if(IRIS_HTJ2K_GPU)
+        # RTM Device_01: the case with no driver, hidden from discovery, run with the loader pointed at
+        # a driver manifest that does not exist, so it runs on every cell with or without a GPU.
+        set(no_driver "${CMAKE_CURRENT_BINARY_DIR}/no_such_driver.json")
+        add_test(NAME "With no Vulkan driver the device is not made and a warning says why"
+                 COMMAND IrisHtj2kTests "With no Vulkan driver the device is not made and a warning says why")
+        set_tests_properties("With no Vulkan driver the device is not made and a warning says why" PROPERTIES
+            ENVIRONMENT "VK_DRIVER_FILES=${no_driver};VK_ICD_FILENAMES=${no_driver}" TIMEOUT 180)
+    endif()
 endif()
 
 # The CMake package IrisHtj2k, for a consumer's find_package and Iris-Slide's port. Installed only when
@@ -92,6 +199,10 @@ if(headers_imported AND hwy_imported)
     install(TARGETS IrisHtj2k EXPORT IrisHtj2kTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
     install(FILES include/IrisHtj2k.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    if(IRIS_HTJ2K_GPU)
+        install(FILES include/IrisHtj2kDevice.hpp ${shader_headers}
+                DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    endif()
     install(EXPORT IrisHtj2kTargets NAMESPACE Iris:: DESTINATION ${CMAKE_INSTALL_DATADIR}/IrisHtj2k)
     configure_package_config_file(cmake/IrisHtj2kConfig.cmake.in
         ${CMAKE_CURRENT_BINARY_DIR}/IrisHtj2kConfig.cmake

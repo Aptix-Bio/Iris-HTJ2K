@@ -47,7 +47,12 @@ cmake -P cmake/check_review_configuration.cmake
    in place of returning the failure.
 7. **The public header is short.** It holds what a caller writes, each declaration with its doc comment stating
    every argument's contract; helpers are file-local in an anonymous namespace in their source. No GPU API and
-   no Highway type appears in it.
+   no Highway type appears in it. The exception is the device layer (DeviceQuestion_8), built with
+   `IRIS_HTJ2K_GPU`: `include/IrisHtj2kDevice.hpp` holds the GPU stages' recording functions templated on a
+   device type, the concepts that list the operations a device offers, and the rudimentary Vulkan device's
+   declaration, and includes the stages' SPIR-V from a header the build generates. Neither includes a Vulkan
+   header (neither `IrisHtj2kDevice.hpp` nor the generated `IrisHtj2kShaderInverseColour.hpp`), so a consumer
+   compiles and links nothing of Vulkan, which is loaded at run time.
 8. **Dependencies are pinned** in `cmake/dependencies.cmake`, by commit or release and SHA-256, under permissive
    licences, and are found as installed packages first, since a vcpkg port's build may not download.
 

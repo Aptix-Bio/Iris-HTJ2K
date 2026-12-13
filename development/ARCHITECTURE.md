@@ -47,6 +47,19 @@ flowchart LR
   interior.
 - **The interface.** One header, `include/IrisHtj2k.hpp`, which includes only the standard library and
   Iris-Headers' `IrisTypes.hpp`. Each function takes spans or a plain struct and returns an `Iris::Result`.
+- **The GPU stages** (DeviceQuestion_8). A stage that runs on a GPU is its shader, written in Slang under
+  `src/shaders/` and compiled to SPIR-V by the build, and a recording function: a lambda templated on a device
+  type that names the stage's buffers and dispatches through the device's operations, and holds no queue,
+  batching or memory policy. `include/IrisHtj2kDevice.hpp` lists the operations a stage records through as the
+  C++ concept `RecordingDevice`, and those a host adds as `ComputeDevice`, so any device type that offers them
+  runs the stages: the rudimentary Vulkan device this repository builds (`src/IrisHtj2kVulkan.cpp`: Vulkan 1.3
+  loaded at run time through volk, one compute queue, plain submissions ordered by a timeline semaphore), or
+  another a consumer supplies. The device layer is built with `IRIS_HTJ2K_GPU`, off by default until the CI
+  cells carry Slang's compiler and a Vulkan driver.
+  A stage writes device-local buffers; a result the host reads is copied once into a
+  host-coherent buffer after the stage, since a shader writing host memory across PCIe was measured several
+  times slower (2026-12-12, on a discrete GPU without resizable BAR). Each GPU stage is held to its CPU kernel
+  byte for byte. Built: the inverse colour transform (RTM Device_02).
 - **Dispatch.** The kernels are compiled for the build's target (Highway's static dispatch) until the
   dispatch to the running CPU's best target is added (DynamicDispatch_1.4).
 - **The build.** The static library `IrisHtj2k` (alias `Iris::Htj2k`), installed as the CMake package
@@ -65,9 +78,11 @@ Each answer changes only by a dated amendment in its row.
 | ScopeQuestion_4 | How much codec? | **Decided 2026-12-12: minimal functionality, maximal efficiency.** Decode first, and only what a consumer calls; the decoder is held to fewer thread-seconds than OpenJPEG 2.5.4 on the same frames (FasterThanOpenJpeg_2.5); the encoder is added when a consumer needs it |
 | PatentQuestion_5 | How are patents handled? | **Decided 2026-12-12:** they are avoided where the design allows, and the decoder follows T.814's published method, as OpenJPEG's decoder does |
 | SerialPathQuestion_6 | Is there a scalar codec beside the kernels? | **Decided 2026-12-11: no.** Every stage is a Highway kernel (CONTRIBUTING.md rule 1) |
+| DeviceQuestion_8 | How do the GPU stages reach a device, and does an open build run them? | **Decided 2026-12-12:** a stage is its SPIR-V and a recording function templated on the device type, and a device is any type that offers the operations of the concepts `RecordingDevice` and `ComputeDevice`; a template argument is the seam, so this repository depends on no device's runtime type. An open build runs the stages on the rudimentary Vulkan device built here, where the system offers Vulkan 1.3, and on the CPU kernels otherwise. The device layer's header, `IrisHtj2kDevice.hpp`, and the generated header of the stages' SPIR-V it includes, are the installed headers that name a GPU (CONTRIBUTING.md rule 7); neither includes a Vulkan header. Each call's contract names where its result lies, device-local or host-coherent |
 
 ### Open questions
 
 | Q | Question | Facts |
 |---|---|---|
+| DeviceErrorQuestion_9 | Which code does a device failure carry? | A refusal of a stage's arguments carries `SIMD_INVALID_ARGUMENT`, as the CPU kernels' do (VocabularyQuestion_3), and a device out of memory `SIMD_ALLOCATION_FAILED`. A system with no Vulkan loader, or no device with Vulkan 1.3 and a compute queue, is an expected outcome: `create_vulkan_device` returns a warning with no device, its message naming which, and the caller runs the CPU kernels, telling it apart by severity alone. Proposed answer, to confirm: a Vulkan call that fails on a device that exists carries `SIMD_INVALID_ARGUMENT` naming the call and its `VkResult`, since no existing code names a device's failure and Iris-Headers gains none |
 | OracleQuestion_7 | Which whole-frame fixtures does the block decoder's test use? | OpenJPEG 2.5.4 decodes HTJ2K but does not encode it; OpenJPH encodes it. A fixture is a stub the test builds or a small committed codestream, never a slide |

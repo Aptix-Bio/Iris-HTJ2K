@@ -37,8 +37,9 @@ flowchart LR
 5. **Release by default.** A single-configuration configure that names no build type builds Release, so a
    kernel is never measured or shipped at -O0.
 6. **Pin what can move.** Every action is pinned by its full commit SHA with its version in a comment; the review
-   bot at `GOVERNANCE_COMMIT`; Iris-Headers by commit, Highway and Catch2 by release, each with the SHA-256 of
-   its archive, in `cmake/dependencies.cmake`.
+   bot at `GOVERNANCE_COMMIT`; Iris-Headers by commit, Highway and Catch2 by release, Vulkan-Headers and volk by
+   tag, each with the SHA-256 of its archive, in `cmake/dependencies.cmake`; Slang's compiler, a host tool
+   found installed, by its release, which the configure checks.
 7. **Least privilege, bounded.** Every workflow starts from `permissions: {}` and each job grants what it uses;
    every checkout has `persist-credentials: false`; text a pull request's author chose reaches a script only
    through `env:`; every job has `timeout-minutes`. A job that needs a variable or secret names each missing one
