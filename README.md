@@ -2,8 +2,9 @@
 
 The HTJ2K codec (ITU-T T.814, High-Throughput JPEG 2000) of the Iris family, written for speed: every stage
 runs as a vectorised kernel through [Google Highway](https://github.com/google/highway), in the `Iris::SIMD`
-namespace, on whatever CPU it is built for. Built with `IRIS_HTJ2K_GPU`, its GPU stages also run as compute
-shaders on a Vulkan 1.3 device where the system offers one, each equal to its CPU kernel byte for byte.
+namespace, chosen at run time for the CPU it runs on. Built with `IRIS_HTJ2K_GPU`, its GPU stages are also
+compute shaders and the functions that record them, run on the device the consumer supplies (Iris-Slide's, or
+Iris-Core's), each equal to its CPU kernel byte for byte.
 Iris-Slide decodes the HTJ2K frames of whole-slide images through it; a planned open-source scanner library will encode and decode with it, and Iris-Core, Aptix's private
 rendering engine, will take its GPU path.
 
@@ -37,9 +38,7 @@ ctest --test-dir build --output-on-failure --no-tests=error
 ```
 
 The GPU stages (`-DIRIS_HTJ2K_GPU=ON`, off by default) need Slang's compiler, `slangc` 2025.17.2, the release the Vulkan
-SDK 1.4.328.0 ships, and a Vulkan 1.3 driver to run their tests, which run under
-the Khronos validation layer, the Vulkan SDK's where `VULKAN_SDK` names one, and fail naming what is missing on a
-machine with no Vulkan device.
+SDK 1.4.328.0 ships. Their tests here need no GPU: they run on a device that records what each stage asks of it.
 
 A configure that names no build type builds Release. Iris-Headers, Highway and (for the tests) Catch2 are taken
 from installed packages when CMake finds them, and are otherwise fetched at the commits and releases

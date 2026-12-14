@@ -1,0 +1,243 @@
+/**
+ * @file stages_test.cpp
+ * @brief The GPU stages' recording functions (IrisHtj2kDevice.hpp) on a device that records what they ask of it.
+ *
+ * RTM Device_01, Device_02, Device_03, Device_04, Device_05, Device_06
+ *
+ * Iris-HTJ2K holds no device (DeviceQuestion_8): the consumer supplies one, and holds the stages to the CPU kernels
+ * on its GPU. Here a device that offers RecordingDevice's operations and keeps each pipeline and dispatch shows what
+ * every stage records: its shader, buffers and push constants, the dispatches in their order (the wavelet's rows
+ * before its columns at each level, lowest level first, an empty region skipped), and each refusal before anything
+ * is recorded.
+ */
+#include <cstdint>
+#include <cstring>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "IrisHtj2k.hpp"
+#include "IrisHtj2kDevice.hpp"
+#include "codestream_builder.hpp"
+
+using namespace Iris::Htj2k;
+
+namespace {
+/// A device that records: each pipeline's description, and each dispatch's pipeline, groups, push constants and buffers.
+struct Recorder {
+    struct Pipeline { std::uint32_t id = 0; };
+    struct Buffer {
+        std::uint32_t size = 0;
+        Memory        where = Memory::DEVICE_LOCAL;
+        [[nodiscard]] std::uint32_t bytes () const noexcept { return size; }
+        [[nodiscard]] Memory memory () const noexcept { return where; }
+    };
+    struct Recorded {
+        std::uint32_t                pipeline;
+        std::array<std::uint32_t, 3> groups;
+        std::vector<std::uint32_t>   constants;
+        std::vector<const Buffer*>   buffers;
+    };
+    std::vector<PipelineDesc> pipelines;
+    std::vector<Recorded>     dispatches;
+    [[nodiscard]] Iris::Result create_pipeline (const PipelineDesc& desc, std::optional<Pipeline>& made) noexcept
+    {
+        pipelines.push_back(desc);
+        made = Pipeline{static_cast<std::uint32_t>(pipelines.size() - 1)};
+        return Iris::Result::success();
+    }
+    [[nodiscard]] Iris::Result dispatch (const Dispatch<Recorder>& recorded) noexcept
+    {
+        std::vector<std::uint32_t> constants(recorded.push_constants.size() / WORD_BYTES);
+        std::memcpy(constants.data(), recorded.push_constants.data(), constants.size() * WORD_BYTES);
+        dispatches.push_back({recorded.pipeline.id, recorded.groups, constants, {recorded.buffers.begin(), recorded.buffers.end()}});
+        return Iris::Result::success();
+    }
+};
+static_assert(RecordingDevice<Recorder>, "the recorder offers what a stage records through");
+static_assert(!ComputeDevice<Recorder>, "and nothing a host needs, which the stages never ask for");
+
+template <class Make>
+Recorder::Pipeline made (Recorder& device, Make&& make)
+{
+    std::optional<Recorder::Pipeline> pipeline;
+    REQUIRE(make(device, pipeline).succeeded());
+    return *pipeline;
+}
+} // namespace
+
+TEST_CASE("Each stage's pipeline names its shader, its buffers and its push constants", "[Device_01]")
+{
+    Recorder device;
+    (void)made(device, make_inverse_colour);
+    (void)made(device, make_ht_cleanup);
+    (void)made(device, make_inverse_53);
+    REQUIRE(device.pipelines.size() == 3);
+    CHECK(device.pipelines[0].buffers == INVERSE_COLOUR_BUFFERS);
+    CHECK(device.pipelines[0].push_constant_bytes == 5 * WORD_BYTES);
+    CHECK(device.pipelines[1].buffers == HT_CLEANUP_BUFFERS);
+    CHECK(device.pipelines[1].push_constant_bytes == WORD_BYTES);
+    CHECK(device.pipelines[2].buffers == INVERSE_53_BUFFERS);
+    CHECK(device.pipelines[2].push_constant_bytes == INVERSE_53_WORDS * WORD_BYTES);
+    for (const PipelineDesc& pipeline : device.pipelines) {
+        CHECK(pipeline.entry == "main");
+        REQUIRE(pipeline.spirv.size() > 5);
+        CHECK(pipeline.spirv[0] == 0x07230203u);   // SPIR-V's magic number (SPIR-V specification 3.1)
+        CHECK(pipeline.push_constant_bytes <= PUSH_CONSTANT_BYTES_MAX);
+    }
+}
+
+TEST_CASE("The HT cleanup stage records one dispatch over its blocks, and refuses what does not fit", "[Device_03]")
+{
+    Recorder device;
+    const Recorder::Pipeline pipeline = made(device, make_ht_cleanup);
+    const Recorder::Buffer codestream{64}, blocks{100 * sizeof(CleanupBlock)}, tables{static_cast<std::uint32_t>(ht_cleanup_tables().size_bytes())},
+                           planes{4096}, status{400};
+    REQUIRE(record_ht_cleanup(device, pipeline, CleanupBuffers<Recorder>{codestream, blocks, tables, planes, status, 100}).succeeded());
+    REQUIRE(device.dispatches.size() == 1);
+    CHECK(device.dispatches[0].groups[0] == (100 + Shaders::HT_CLEANUP_WORKGROUP - 1) / Shaders::HT_CLEANUP_WORKGROUP);
+    CHECK(device.dispatches[0].constants == std::vector<std::uint32_t>{100});
+    CHECK(device.dispatches[0].buffers == std::vector<const Recorder::Buffer*>{&codestream, &blocks, &tables, &planes, &status});
+    CHECK(record_ht_cleanup(device, pipeline, CleanupBuffers<Recorder>{codestream, blocks, tables, planes, status, 0}).failed());
+    CHECK(record_ht_cleanup(device, pipeline, CleanupBuffers<Recorder>{codestream, blocks, tables, planes, status, 101}).failed());
+    const Recorder::Buffer short_tables{16};
+    CHECK(record_ht_cleanup(device, pipeline, CleanupBuffers<Recorder>{codestream, blocks, short_tables, planes, status, 100}).failed());
+    CHECK(device.dispatches.size() == 1);   // a refusal records nothing
+    CHECK(ht_cleanup_tables().size() == 2 * 1024 + 2 * 320);
+}
+
+TEST_CASE("The inverse wavelet stage records each level's rows then its columns, lowest level first", "[Device_04]")
+{
+    Recorder device;
+    const Recorder::Pipeline pipeline = made(device, make_inverse_53);
+    constexpr std::uint32_t planes_count = 6, side = 240;
+    const Recorder::Buffer planes{planes_count * side * side * 4}, scratch{planes_count * side * side * 4};
+    REQUIRE(record_inverse_53(device, pipeline, WaveletBuffers<Recorder>{planes, scratch, planes_count, side, side, 0, 0, 2}).succeeded());
+    REQUIRE(device.dispatches.size() == 4);
+    // Pass: plane samples, stride, region width, region height, odd, vertical.
+    CHECK(device.dispatches[0].constants == std::vector<std::uint32_t>{side * side, side, 120, 120, 0, 0});
+    CHECK(device.dispatches[1].constants == std::vector<std::uint32_t>{side * side, side, 120, 120, 0, 1});
+    CHECK(device.dispatches[2].constants == std::vector<std::uint32_t>{side * side, side, 240, 240, 0, 0});
+    CHECK(device.dispatches[3].constants == std::vector<std::uint32_t>{side * side, side, 240, 240, 0, 1});
+    for (std::size_t at = 0; at < 4; ++at) {   // rows from the planes into scratch, columns back
+        const bool rows = at % 2 == 0;
+        CHECK(device.dispatches[at].buffers[0] == (rows ? &planes : &scratch));
+        CHECK(device.dispatches[at].buffers[1] == (rows ? &scratch : &planes));
+        CHECK(device.dispatches[at].groups[1] == planes_count);
+    }
+    // An origin's parity reaches the pass; a level whose region is empty is skipped (1 sample at x0 = 1, level 2).
+    device.dispatches.clear();
+    REQUIRE(record_inverse_53(device, pipeline, WaveletBuffers<Recorder>{planes, scratch, 1, 1, 9, 1, 3, 2}).succeeded());
+    REQUIRE(device.dispatches.size() == 2);
+    CHECK(device.dispatches[0].constants == std::vector<std::uint32_t>{9, 1, 1, 9, 1, 0});
+    CHECK(device.dispatches[1].constants == std::vector<std::uint32_t>{9, 1, 1, 9, 1, 1});
+    // Refusals, before anything is recorded.
+    device.dispatches.clear();
+    const Recorder::Buffer small{64};
+    CHECK(record_inverse_53(device, pipeline, WaveletBuffers<Recorder>{small, scratch, planes_count, side, side, 0, 0, 2}).failed());
+    CHECK(record_inverse_53(device, pipeline, WaveletBuffers<Recorder>{planes, scratch, 0, side, side, 0, 0, 2}).failed());
+    CHECK(record_inverse_53(device, pipeline, WaveletBuffers<Recorder>{planes, scratch, 1, side, side, 0, 0, 33}).failed());
+    CHECK(device.dispatches.empty());
+}
+
+TEST_CASE("The inverse colour stage pushes a batch's layout and checks each component's reach", "[Device_02][Device_05]")
+{
+    Recorder device;
+    const Recorder::Pipeline pipeline = made(device, make_inverse_colour);
+    constexpr std::uint32_t frames = 5, frame_samples = 35, pixels = frames * frame_samples;
+    const Recorder::Buffer planes{frames * 3 * frame_samples * 4}, rgb{static_cast<std::uint32_t>(inverse_colour_rgb_bytes(pixels))};
+    REQUIRE(record_inverse_colour(device, pipeline, ColourBuffers<Recorder>{planes, planes, planes, rgb, pixels, frame_samples, 3 * frame_samples,
+                                                                            frame_samples, 2 * frame_samples}).succeeded());
+    REQUIRE(device.dispatches.size() == 1);
+    CHECK(device.dispatches[0].constants == std::vector<std::uint32_t>{pixels, frame_samples, 3 * frame_samples, frame_samples, 2 * frame_samples});
+    // One frame from three buffers, as before batches: the layout's words are 0.
+    const Recorder::Buffer component{pixels * 4};
+    REQUIRE(record_inverse_colour(device, pipeline, ColourBuffers<Recorder>{component, component, component, rgb, pixels}).succeeded());
+    CHECK(device.dispatches[1].constants == std::vector<std::uint32_t>{pixels, 0, 0, 0, 0});
+    // The third component's reach passes the buffer by its offset: refused.
+    const Recorder::Buffer short_planes{(frames * 3 * frame_samples - 1) * 4};
+    CHECK(record_inverse_colour(device, pipeline, ColourBuffers<Recorder>{short_planes, short_planes, short_planes, rgb, pixels, frame_samples,
+                                                                          3 * frame_samples, frame_samples, 2 * frame_samples}).failed());
+    CHECK(device.dispatches.size() == 2);
+}
+
+TEST_CASE("A batch lays its frames out word-aligned after each other, takes only its own shape, and records the three stages", "[Device_06]")
+{
+    constexpr std::uint64_t ROOM = std::uint64_t {1} << 40;
+    const Bytes first = build(Frame {}), second = build(Frame {.progression = 0});
+    const std::vector<Bytes> offered {first, build(Frame {.width = 256}), build(Frame {.levels = 1}), build(Frame {.transform = 0}), Bytes {}, second};
+    std::vector<std::span<const std::uint8_t>> spans(offered.begin(), offered.end());
+    FrameBatchLayout batch;
+    batch.width = batch.height = 240;
+    // Another size, other levels than the frame taken before, a part the stages do not decode and an empty codestream
+    // are left out; the frames taken lie word-aligned after each other, each its pad after it.
+    const std::vector<std::span<const std::uint8_t>> taken = take_frames(batch, spans, ROOM);
+    REQUIRE(taken.size() == 2);
+    CHECK(taken[0].data() == offered[0].data());
+    CHECK(taken[1].data() == offered[5].data());
+    CHECK(batch.offered == offered.size());
+    CHECK(batch.taken == std::vector<std::uint32_t> {0, 5});
+    const auto padded = [](std::size_t bytes) { return static_cast<std::uint32_t>((bytes + CODESTREAM_PAD + WORD_BYTES - 1) / WORD_BYTES * WORD_BYTES); };
+    CHECK(batch.offsets == std::vector<std::uint32_t> {0, padded(first.size())});
+    CHECK(batch.codestream_bytes == padded(first.size()) + padded(second.size()));
+    CHECK(batch.plane_samples == 2 * 240 * 240 * COMPONENTS_RGB);
+    const std::size_t first_blocks = batch.first_block[1];
+    CHECK(batch.blocks[first_blocks].first_sample >= 240 * 240 * COMPONENTS_RGB);   // the second frame's planes after the first's
+    // No room for a third frame's planes: it is left out, the batch as it was.
+    FrameBatchLayout full = batch;
+    const std::span<const std::uint8_t> one[] {first};
+    CHECK(take_frames(full, one, std::uint64_t {batch.plane_samples} * sizeof(std::int32_t)).empty());
+    CHECK(full.blocks.size() == batch.blocks.size());
+    CHECK(full.taken.size() == 2);
+
+    const FrameBufferSizes sizes = frame_buffer_sizes(batch);
+    CHECK(sizes.codestream == batch.codestream_bytes);
+    CHECK(sizes.blocks == batch.blocks.size() * sizeof(CleanupBlock));
+    CHECK(sizes.planes == batch.plane_samples * sizeof(std::int32_t));
+    CHECK(sizes.status == batch.blocks.size() * WORD_BYTES);
+    CHECK(sizes.rgb == inverse_colour_rgb_bytes(2 * 240 * 240));
+
+    Recorder device;
+    FrameStages<Recorder> stages;
+    REQUIRE(make_ht_cleanup(device, stages.cleanup).succeeded());
+    REQUIRE(make_inverse_53(device, stages.wavelet).succeeded());
+    REQUIRE(make_inverse_colour(device, stages.colour).succeeded());
+    stages.tables = Recorder::Buffer {static_cast<std::uint32_t>(ht_cleanup_tables().size_bytes())};
+    FrameRun<Recorder> run;
+    run.codestream = Recorder::Buffer {sizes.codestream};
+    run.blocks = Recorder::Buffer {sizes.blocks};
+    run.planes = Recorder::Buffer {sizes.planes};
+    run.scratch = Recorder::Buffer {sizes.planes};
+    run.status = Recorder::Buffer {sizes.status};
+    run.rgb = Recorder::Buffer {sizes.rgb};
+    REQUIRE(record_frames(device, stages, run, batch).succeeded());
+    REQUIRE(device.dispatches.size() == 1 + 2 * 2 + 1);   // the cleanup, each level's rows and columns, the colour transform
+    CHECK(device.dispatches.front().pipeline == stages.cleanup->id);
+    CHECK(device.dispatches.front().constants == std::vector<std::uint32_t> {static_cast<std::uint32_t>(batch.blocks.size())});
+    CHECK(device.dispatches[1].pipeline == stages.wavelet->id);
+    CHECK(device.dispatches[1].groups[1] == 2 * COMPONENTS_RGB);   // every plane of both frames
+    CHECK(device.dispatches.back().pipeline == stages.colour->id);
+    CHECK(device.dispatches.back().buffers.back() == &*run.rgb);
+
+    // Each frame offered, its pixels where every block of it decoded, else none, for its host's CPU decode.
+    const std::size_t frame_bytes = std::size_t {240} * 240 * 3;
+    const std::vector<std::uint8_t> rgb(2 * frame_bytes);
+    std::vector<std::uint32_t> statuses(batch.blocks.size(), static_cast<std::uint32_t>(CleanupStatus::DECODED));
+    std::vector<std::span<const std::uint8_t>> decoded = decoded_frames(batch, statuses, rgb);
+    REQUIRE(decoded.size() == offered.size());
+    CHECK(decoded[0].data() == rgb.data());
+    CHECK(decoded[5].data() == rgb.data() + frame_bytes);
+    CHECK(decoded[1].empty());
+    statuses.back() = static_cast<std::uint32_t>(CleanupStatus::SEGMENT);
+    decoded = decoded_frames(batch, statuses, rgb);
+    CHECK(decoded[0].size() == frame_bytes);
+    CHECK(decoded[5].empty());
+    CHECK(decoded_frames(batch, std::span(statuses).first(first_blocks), rgb)[5].empty());   // statuses short of its blocks
+
+    FrameBatchLayout none;
+    none.width = none.height = 240;
+    CHECK(record_frames(device, stages, run, none).failed());
+}

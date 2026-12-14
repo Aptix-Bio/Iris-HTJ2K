@@ -54,5 +54,80 @@ Result append_cleanup_blocks (std::span<const std::uint8_t> codestream, std::uin
     }
 }
 
+namespace {
+/// take_frames for one frame: whether `codestream`, frame `index` of those offered, was taken.
+bool take_frame (FrameBatchLayout& batch, std::span<const std::uint8_t> codestream, std::uint32_t index, std::uint64_t plane_bytes_max)
+{
+    // Pre: batch.width and batch.height are the batch's shape. Every size the batch's buffers take is held within 32
+    // bits here (frame_buffer_sizes computes them in 32), as is a codestream's offset in its buffer.
+    constexpr std::uint64_t BYTES_MAX = std::numeric_limits<std::uint32_t>::max();
+    const std::uint64_t frame_samples = std::uint64_t {batch.width} * batch.height * COMPONENTS_RGB;
+    const std::uint64_t planes = (batch.plane_samples + frame_samples) * sizeof(std::int32_t);
+    const std::uint64_t codestreams = std::uint64_t {batch.codestream_bytes} + codestream.size() + CODESTREAM_PAD + WORD_BYTES;
+    const std::uint64_t pixels = (batch.taken.size() + 1) * std::uint64_t {batch.width} * batch.height;
+    if (codestream.empty() || planes > std::min(plane_bytes_max, BYTES_MAX) || codestreams > BYTES_MAX ||
+        inverse_colour_rgb_bytes(pixels) > BYTES_MAX)
+        return false;
+    const std::size_t blocks_before = batch.blocks.size();
+    CleanupFrame layout {};
+    if (append_cleanup_blocks(codestream, batch.codestream_bytes, batch.plane_samples, batch.blocks, layout).failed()) return false;
+    const bool same_shape = layout.width == batch.width && layout.height == batch.height &&
+                            (batch.taken.empty() || (layout.x0 == batch.shape.x0 && layout.y0 == batch.shape.y0 && layout.levels == batch.shape.levels));
+    if (!same_shape || batch.blocks.size() * sizeof(CleanupBlock) > BYTES_MAX) {
+        batch.blocks.resize(blocks_before);
+        return false;
+    }
+    batch.shape = layout;
+    batch.taken.push_back(index);
+    batch.first_block.push_back(static_cast<std::uint32_t>(blocks_before));
+    batch.offsets.push_back(batch.codestream_bytes);
+    batch.codestream_bytes += static_cast<std::uint32_t>((codestream.size() + CODESTREAM_PAD + WORD_BYTES - 1) / WORD_BYTES * WORD_BYTES);
+    batch.plane_samples += static_cast<std::uint32_t>(frame_samples);
+    return true;
+}
+} // namespace
+
+bool is_frame_decoded (const FrameBatchLayout& batch, std::size_t at, std::span<const std::uint32_t> statuses) noexcept
+{
+    if (at >= batch.taken.size()) return false;
+    const std::size_t first = batch.first_block[at];
+    const std::size_t end = at + 1 < batch.taken.size() ? batch.first_block[at + 1] : batch.blocks.size();
+    if (end > statuses.size()) return false;
+    for (std::size_t block = first; block < end; ++block)
+        if (statuses[block] != static_cast<std::uint32_t>(CleanupStatus::DECODED)) return false;
+    return true;
+}
+
+std::vector<std::span<const std::uint8_t>> take_frames (FrameBatchLayout& batch, std::span<const std::span<const std::uint8_t>> codestreams,
+                                                        std::uint64_t plane_bytes_max)
+{
+    std::vector<std::span<const std::uint8_t>> taken;
+    batch.offered = static_cast<std::uint32_t>(codestreams.size());
+    for (std::size_t frame = 0; frame < codestreams.size(); ++frame)
+        if (take_frame(batch, codestreams[frame], static_cast<std::uint32_t>(frame), plane_bytes_max)) taken.push_back(codestreams[frame]);
+    return taken;
+}
+
+FrameBufferSizes frame_buffer_sizes (const FrameBatchLayout& batch) noexcept
+{
+    const auto block_count = static_cast<std::uint32_t>(batch.blocks.size());
+    const auto pixels = static_cast<std::uint64_t>(batch.taken.size()) * batch.width * batch.height;
+    return {.codestream = batch.codestream_bytes,
+            .blocks     = block_count * static_cast<std::uint32_t>(sizeof(CleanupBlock)),
+            .planes     = batch.plane_samples * static_cast<std::uint32_t>(sizeof(std::int32_t)),
+            .status     = block_count * WORD_BYTES,
+            .rgb        = static_cast<std::uint32_t>(inverse_colour_rgb_bytes(pixels))};
+}
+
+std::vector<std::span<const std::uint8_t>> decoded_frames (const FrameBatchLayout& batch, std::span<const std::uint32_t> statuses,
+                                                           std::span<const std::uint8_t> rgb)
+{
+    const std::size_t frame_bytes = std::size_t {batch.width} * batch.height * COMPONENTS_RGB;
+    std::vector<std::span<const std::uint8_t>> frames(batch.offered);
+    for (std::size_t at = 0; at < batch.taken.size(); ++at)
+        if (rgb.size() >= (at + 1) * frame_bytes && is_frame_decoded(batch, at, statuses)) frames[batch.taken[at]] = rgb.subspan(at * frame_bytes, frame_bytes);
+    return frames;
+}
+
 } // namespace Htj2k
 } // namespace Iris

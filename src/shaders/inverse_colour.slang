@@ -8,7 +8,14 @@
 //
 // Each invocation writes PIXELS_AN_INVOCATION pixels, which are whole words of the packed RGB
 // output, so no two invocations write one word and no byte store is needed; the last invocation
-// writes only the words its pixels reach. WORKGROUP and PIXELS_AN_INVOCATION are defined by the
+// writes only the words its pixels reach.
+//
+// A batch of frames (RTM Device_05) binds one buffer of planes to all three components: each frame's three planes one
+// after another, `frame_stride` samples from one frame to the next, the second and third components `y1_offset` and
+// `y2_offset` samples after the first; pixel g is then sample g mod frame_samples of frame g / frame_samples. With
+// frame_samples 0 the components are three buffers read from their start, as for one frame.
+//
+// WORKGROUP and PIXELS_AN_INVOCATION are defined by the
 // build (CMakeLists.txt), which writes the same values into the shader's C++ header. Buffers from
 // binding 1, push constants as the entry point's uniform parameter (IrisHtj2kDevice.hpp,
 // FIRST_BUFFER_BINDING).
@@ -34,10 +41,16 @@ uint channel(int value)
     return uint(clamp(value + LEVEL_SHIFT, 0, SAMPLE_MAX));
 }
 
+struct Colour {
+    uint pixels;
+    uint frame_samples, frame_stride, y1_offset, y2_offset;
+};
+
 [shader("compute")]
 [numthreads(WORKGROUP, 1, 1)]
-void main(uint3 id : SV_DispatchThreadID, uniform uint pixels)
+void main(uint3 id : SV_DispatchThreadID, uniform Colour colour)
 {
+    const uint pixels = colour.pixels;
     const uint first = id.x * PIXELS_AN_INVOCATION;
     if (first >= pixels) return;
     uint words[WORDS_AN_INVOCATION];
@@ -45,8 +58,14 @@ void main(uint3 id : SV_DispatchThreadID, uniform uint pixels)
     for (uint at = 0; at < PIXELS_AN_INVOCATION; ++at) {
         const uint pixel = first + at;
         if (pixel >= pixels) break;
-        const int g = y0[pixel] - ((y1[pixel] + y2[pixel]) >> FLOOR_QUARTER);
-        const uint values[CHANNELS] = { channel(y2[pixel] + g), channel(g), channel(y1[pixel] + g) };
+        uint index = pixel;
+        if (colour.frame_samples != 0) {
+            const uint frame = pixel / colour.frame_samples;
+            index = frame * colour.frame_stride + (pixel - frame * colour.frame_samples);
+        }
+        const int c0 = y0[index], c1 = y1[index + colour.y1_offset], c2 = y2[index + colour.y2_offset];
+        const int g = c0 - ((c1 + c2) >> FLOOR_QUARTER);
+        const uint values[CHANNELS] = { channel(c2 + g), channel(g), channel(c1 + g) };
         for (uint c = 0; c < CHANNELS; ++c) {
             const uint byte = at * CHANNELS + c;
             words[byte / BYTES_A_WORD] |= values[c] << ((byte % BYTES_A_WORD) * BITS_A_BYTE);

@@ -69,22 +69,32 @@ flowchart LR
   type that names the stage's buffers and dispatches through the device's operations, and holds no queue,
   batching or memory policy. `include/IrisHtj2kDevice.hpp` lists the operations a stage records through as the
   C++ concept `RecordingDevice`, and those a host adds as `ComputeDevice`, so any device type that offers them
-  runs the stages: the rudimentary Vulkan device this repository builds (`src/IrisHtj2kVulkan.cpp`: Vulkan 1.3
-  loaded at run time through volk, one compute queue, plain submissions ordered by a timeline semaphore), or
-  another a consumer supplies. The device layer is built with `IRIS_HTJ2K_GPU`, off by default until the CI
-  cells carry Slang's compiler and a Vulkan driver.
+  runs the stages. The repository holds no device and no Vulkan code: the consumer supplies its device,
+  Iris-Slide's open one or Iris-Core's, so a program runs these stages on the one device it runs everything on
+  (DeviceQuestion_8, amended 2026-12-13). The stages are built with `IRIS_HTJ2K_GPU`, off by default until the CI
+  cells carry Slang's compiler; their tests here run on a device that records what they ask of it, and the
+  consumer holds them to the CPU kernels on its GPU.
   A stage writes device-local buffers; a result the host reads is copied once into a
   host-coherent buffer after the stage, since a shader writing host memory across PCIe was measured several
   times slower (2026-12-12, on a discrete GPU without resizable BAR). Each GPU stage is held to its CPU kernel
-  byte for byte. Built: the inverse colour transform (RTM Device_02); the HT cleanup pass (RTM Device_03,
-  `src/shaders/ht_cleanup.slang`), one invocation a code block, whose host side lays out a batch's blocks from the
-  same tier 2 the CPU runs (`append_cleanup_blocks`) and hands it the CPU decoder's own tables. The cleanup stage
-  keeps each quad's step-1 entry in its block's own place in the plane, and finds the exponent predictor's v_n
-  again from the samples already written, so an invocation holds no array; its bit readers are 32-bit, so no
-  device needs Int64. On a discrete GPU (2026-12-13, RTX 5070) it decoded every code block of a 34,953-frame slide
-  in 0.69 s of dispatch, each equal to the CPU's sample for sample. Planned, in order: the inverse wavelet, the last
-  level fused with the colour transform into RGB8, a persistent upload ring (the device's `write_buffer` makes a
-  staging buffer each call), and a subgroup per block for MagSgn.
+  byte for byte. Built, so that a batch of frames decodes wholly on the GPU into 8-bit RGB:
+  - the HT cleanup pass (RTM Device_03, `src/shaders/ht_cleanup.slang`), one invocation a code block, whose host
+    side lays out a batch's blocks from the same tier 2 the CPU runs (`append_cleanup_blocks`) and hands it the CPU
+    decoder's own tables. It keeps each quad's step-1 entry in its block's own place in the plane, and finds the
+    exponent predictor's v_n again from the samples already written, so an invocation holds no array; its bit
+    readers are 32-bit, so no device needs Int64;
+  - the inverse 5/3 wavelet (RTM Device_04, `src/shaders/inverse_53.slang`), every plane of the batch a level's
+    pass at a time, rows then columns as the CPU kernel lifts them, each invocation one output sample made from at
+    most seven input samples, between the planes and a scratch buffer as large, so no barrier is needed;
+  - the inverse colour transform (RTM Device_02), which reads one frame from three buffers or, with a frame
+    stride and component offsets (RTM Device_05), a whole batch's planes from one buffer.
+
+  On a discrete GPU (2026-12-13, RTX 5070) the three stages decoded every frame of fourteen slides, each byte for
+  byte as OpenJPEG 2.5.4 decodes it; a 34,953-frame slide took 0.99 s of dispatch against OpenJPEG's 5.8 s on 16
+  threads; its upload took 2.2 s more through a device that made and waited on a staging buffer each write, which the
+  consumer's device answers by writing a batch's codestreams once into staging memory it keeps, claimed as a batch is
+  handed over, returned as the batch completes and grown when none is free, so nothing waits for it. Next here: a
+  subgroup per block for MagSgn.
 - **Dispatch.** Every kernel is compiled for each attainable target (`foreach_target.h`) and the running CPU's
   best is chosen at run time (`HWY_DYNAMIC_DISPATCH`, DynamicDispatch_1.4), as Iris-Slide's tensor kernels are.
 - **The build.** The static library `IrisHtj2k` (alias `Iris::Htj2k`), installed as the CMake package
@@ -103,12 +113,12 @@ Each answer changes only by a dated amendment in its row.
 | ScopeQuestion_4 | How much codec? | **Decided 2026-12-12: minimal functionality, maximal efficiency.** Decode first, and only what a consumer calls; the decoder is held to fewer thread-seconds than OpenJPEG 2.5.4 on the same frames (FasterThanOpenJpeg_2.5); the encoder is added when a consumer needs it |
 | PatentQuestion_5 | How are patents handled? | **Decided 2026-12-12:** they are avoided where the design allows, and the decoder follows T.814's published method, as OpenJPEG's decoder does |
 | SerialPathQuestion_6 | Is there a scalar codec beside the kernels? | **Decided 2026-12-11: no.** Every stage is a Highway kernel (CONTRIBUTING.md rule 1) |
-| DeviceQuestion_8 | How do the GPU stages reach a device, and does an open build run them? | **Decided 2026-12-12:** a stage is its SPIR-V and a recording function templated on the device type, and a device is any type that offers the operations of the concepts `RecordingDevice` and `ComputeDevice`; a template argument is the seam, so this repository depends on no device's runtime type. An open build runs the stages on the rudimentary Vulkan device built here, where the system offers Vulkan 1.3, and on the CPU kernels otherwise. The device layer's header, `IrisHtj2kDevice.hpp`, and the generated header of the stages' SPIR-V it includes, are the installed headers that name a GPU (CONTRIBUTING.md rule 7); neither includes a Vulkan header. Each call's contract names where its result lies, device-local or host-coherent |
+| DeviceQuestion_8 | How do the GPU stages reach a device, and does an open build run them? | **Amended 2026-12-13: the consumer supplies the device.** Iris-HTJ2K is a source of kernels, shaders and recording functions, as Iris-Headers is of types: it holds no Vulkan device, so a program never opens one beside its own. Iris-Slide's open build runs the stages on its own Vulkan device, the one it encodes AV1 on, and Iris-Core's on its own; each holds the stages to the CPU kernels on its GPU. The rudimentary device built 2026-12-12 moved to Iris-Slide. The rest of the 2026-12-12 answer stands where it does not name that device. **Decided 2026-12-12:** a stage is its SPIR-V and a recording function templated on the device type, and a device is any type that offers the operations of the concepts `RecordingDevice` and `ComputeDevice`; a template argument is the seam, so this repository depends on no device's runtime type. An open build runs the stages on the rudimentary Vulkan device built here, where the system offers Vulkan 1.3, and on the CPU kernels otherwise. The device layer's header, `IrisHtj2kDevice.hpp`, and the generated header of the stages' SPIR-V it includes, are the installed headers that name a GPU (CONTRIBUTING.md rule 7); neither includes a Vulkan header. Each call's contract names where its result lies, device-local or host-coherent |
 
 ### Open questions
 
 | Q | Question | Facts |
 |---|---|---|
-| DeviceErrorQuestion_9 | Which code does a device failure carry? | A refusal of a stage's arguments carries `SIMD_INVALID_ARGUMENT`, as the CPU kernels' do (VocabularyQuestion_3), and a device out of memory `SIMD_ALLOCATION_FAILED`. A system with no Vulkan loader, or no device with Vulkan 1.3 and a compute queue, is an expected outcome: `create_vulkan_device` returns a warning with no device, its message naming which, and the caller runs the CPU kernels, telling it apart by severity alone. Proposed answer, to confirm: a Vulkan call that fails on a device that exists carries `SIMD_INVALID_ARGUMENT` naming the call and its `VkResult`, since no existing code names a device's failure and Iris-Headers gains none |
+| DeviceErrorQuestion_9 | Which code does a device failure carry? | **Moot since 2026-12-13 for the device itself**, which the consumer supplies and whose failures it reports (DeviceQuestion_8); a stage's refusal of its arguments carries `SIMD_INVALID_ARGUMENT`, and a device's failure is returned as the device made it. Earlier facts: A refusal of a stage's arguments carries `SIMD_INVALID_ARGUMENT`, as the CPU kernels' do (VocabularyQuestion_3), and a device out of memory `SIMD_ALLOCATION_FAILED`. A system with no Vulkan loader, or no device with Vulkan 1.3 and a compute queue, is an expected outcome: `create_vulkan_device` returns a warning with no device, its message naming which, and the caller runs the CPU kernels, telling it apart by severity alone. Proposed answer, to confirm: a Vulkan call that fails on a device that exists carries `SIMD_INVALID_ARGUMENT` naming the call and its `VkResult`, since no existing code names a device's failure and Iris-Headers gains none |
 | OracleQuestion_7 | Which whole-frame fixtures does the block decoder's test use? | OpenJPEG 2.5.4 decodes HTJ2K but does not encode it; OpenJPH encodes it. A fixture is a stub the test builds or a small committed codestream, never a slide. Today the test builds frames of empty packets and cleanup segments worked by hand from T.814; a codestream with real code blocks needs an encoder, OpenJPH's or one in the test. Outside the repository, every frame of fourteen local slides (306,168 frames) decoded byte for byte as OpenJPEG 2.5.4 decodes them, in 2.32 times fewer thread-seconds with the Highway kernels dispatched to AVX2 (2026-12-13) |
 | BlockSerialQuestion_10 | Is the HT cleanup's step 1 within rule 1? | Step 1 (MEL, VLC, U-VLC) is serial by T.814's design: each quad's codeword is read with a context made from the quads decoded before it, so no lane can start before the one beside it. It is scalar code inside the block decoder's source, with no second version beside it. Step 2, the wavelet and the colour transform are where vectors apply, and each is a Highway kernel. Proposed answer, to confirm: rule 1 reads "every stage is a Highway kernel where the stage has lanes to give"; the serial walk is named in the source as the exception |

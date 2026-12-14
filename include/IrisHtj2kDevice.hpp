@@ -1,16 +1,15 @@
 /**
  * @file IrisHtj2kDevice.hpp
- * @brief Iris-HTJ2K's GPU stages: what a device must offer to run them, the stages themselves, and
- * the rudimentary Vulkan device that runs them in an open build.
+ * @brief Iris-HTJ2K's GPU stages: what a device must offer to run them, and the stages themselves.
  *
- * RTM Device_01, Device_02
+ * RTM Device_01, Device_02, Device_03, Device_04, Device_05, Device_06
  *
  * A GPU stage is its SPIR-V and a recording function, a lambda templated on the device type: it
  * names the buffers and the dispatches the stage needs through the device's operations, and holds
  * no queue, batching or memory policy, which are the device's. A stage needs only the operations
  * RecordingDevice lists; ComputeDevice adds those a host needs to fill buffers, submit and read the
- * results. VulkanDevice_t below offers both, and so may any other device type, which then runs the
- * same stages.
+ * results. The consumer supplies the device (DeviceQuestion_8, amended 2026-12-13): Iris-Slide's open
+ * Vulkan device, or Iris-Core's, so a program runs every GPU stage it has, these among them, on one device.
  *
  * A stage's output stays where its buffer lies: device-local memory, where the next stage on the
  * same device reads it, or host-coherent memory, which the caller reads once the submission that
@@ -18,21 +17,20 @@
  * one copy recorded after them (copy_buffer), since a shader writing host memory across PCIe ran
  * several times slower (measured 2026-12-12 on a discrete GPU without resizable BAR).
  *
- * No Vulkan header is included here: the device's Vulkan objects live in src/IrisHtj2kVulkan.cpp,
- * which loads Vulkan at run time, so a consumer links nothing of Vulkan. The stages' SPIR-V is in
- * the generated header included below (CONTRIBUTING.md rule 7).
+ * No Vulkan header is included here, and the library holds no Vulkan code: the stages' SPIR-V is in
+ * the generated headers included below (CONTRIBUTING.md rule 7).
  *
  * Copyright (c) 2026 Aptix Bio. Licensed under the MIT license.
  */
 #ifndef IrisHtj2kDevice_hpp
 #define IrisHtj2kDevice_hpp
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -44,6 +42,7 @@
 
 #include "IrisHtj2k.hpp"
 #include "IrisHtj2kShaderHtCleanup.hpp"
+#include "IrisHtj2kShaderInverse53.hpp"
 #include "IrisHtj2kShaderInverseColour.hpp"
 
 namespace Iris {
@@ -120,35 +119,19 @@ concept RecordingDevice = DeviceTypes<Device>
 };
 
 /**
- * @brief What a host needs of a device besides recording: buffers made, filled and read, and
- * submissions handed to the GPU. No operation waits for the GPU but flush, which is for cold paths
- * (shutdown, tests) and waits at most its bound.
- *
+ * @brief What the batch functions below need of a device besides recording: its buffers made and filled. Each
+ * operation is noexcept and returns an Iris::Result naming the offending value on failure. Submission, read-back and
+ * waiting are the host's, as its own device offers them.
  * - create_buffer: a buffer into the optional, released as a pipeline is.
- * - write_buffer(buffer, offset, bytes): `bytes` copied in at byte `offset`, both whole words.
- * - copy_buffer(from, to): all of `from` copied to the start of another buffer `to`, at least as
- *   large; into a host-coherent buffer, readable by the host once the submission completes.
- * - submit(ticket): the recorded work handed to the GPU, its ticket written; with nothing
- *   recorded, the ticket of the last submission.
- * - is_complete(ticket): whether that submission has completed, read without waiting.
- * - poll(): releases what completed submissions no longer need, without waiting.
- * - mapped(buffer, bytes): a host-coherent buffer's bytes as the host reads them.
- * - flush(bound): waits at most `bound` for every submission, then polls.
- * A device that is lost fails its next call that returns a Result, naming the loss.
+ * - write_buffer(buffer, offset, bytes): `bytes` copied in at byte `offset`, both whole words, ahead of what is
+ *   recorded after it.
  */
 template <class Device>
 concept ComputeDevice = RecordingDevice<Device>
     && requires(Device& device, const typename Device::Buffer& buffer,
-                std::optional<typename Device::Buffer>& made, std::span<const std::byte> bytes,
-                std::span<const std::byte>& read, Ticket& ticket, std::chrono::nanoseconds bound) {
+                std::optional<typename Device::Buffer>& made, std::span<const std::byte> bytes) {
     { device.create_buffer(BufferDesc{}, made) } noexcept -> std::same_as<Result>;
     { device.write_buffer(buffer, std::size_t{}, bytes) } noexcept -> std::same_as<Result>;
-    { device.copy_buffer(buffer, buffer) } noexcept -> std::same_as<Result>;
-    { device.submit(ticket) } noexcept -> std::same_as<Result>;
-    { device.is_complete(Ticket{}) } noexcept -> std::same_as<bool>;
-    { device.poll() } noexcept;
-    { device.mapped(buffer, read) } noexcept -> std::same_as<Result>;
-    { device.flush(bound) } noexcept -> std::same_as<Result>;
 };
 
 /// The buffers of the inverse colour stage: the three components, one int32_t a pixel, and the
@@ -161,6 +144,14 @@ struct ColourBuffers {
     const typename Device::Buffer& y2;
     const typename Device::Buffer& rgb;
     std::uint32_t                  pixels = 0;
+    /// A batch of frames (RTM Device_05): `frame_samples` pixels a frame, its components `frame_stride` samples
+    /// from the next frame's, the second and third `y1_offset` and `y2_offset` samples after the first in their
+    /// buffers (the planes the HT cleanup stage and the inverse wavelet leave: one buffer, bound as all three, with
+    /// a frame's planes one after another). 0 frame_samples: one frame, each component from its buffer's start.
+    std::uint32_t                  frame_samples = 0;
+    std::uint32_t                  frame_stride  = 0;
+    std::uint32_t                  y1_offset     = 0;
+    std::uint32_t                  y2_offset     = 0;
 };
 
 /// The pixels one workgroup of the inverse colour shader writes, and the most one dispatch covers;
@@ -185,7 +176,7 @@ inline constexpr auto make_inverse_colour =
     return device.create_pipeline(PipelineDesc{.spirv               = Shaders::INVERSE_COLOUR,
                                                .entry               = "main",
                                                .buffers             = INVERSE_COLOUR_BUFFERS,
-                                               .push_constant_bytes = WORD_BYTES},
+                                               .push_constant_bytes = 5 * WORD_BYTES},
                                   pipeline);
 };
 
@@ -195,8 +186,9 @@ inline constexpr auto make_inverse_colour =
  * channels, which it equals byte for byte.
  *
  * @param device The device recording it. @param pipeline From make_inverse_colour on `device`.
- * @param buffers Made by `device`. Each component holds at least `pixels` int32_t values; `rgb` at
- * least inverse_colour_rgb_bytes(pixels); `pixels` from 1 to INVERSE_COLOUR_PIXELS_MAX.
+ * @param buffers Made by `device`. Each component holds every sample its pixels read (`pixels` int32_t values for
+ * one frame; for a batch, through its last frame's last pixel at its offset); `rgb` at least
+ * inverse_colour_rgb_bytes(pixels); `pixels` from 1 to INVERSE_COLOUR_PIXELS_MAX.
  * @return Success; a failure with HeadersError::SIMD_INVALID_ARGUMENT naming the value when a
  * buffer is too short or `pixels` is out of range, or the device's failure.
  */
@@ -209,9 +201,15 @@ inline constexpr auto record_inverse_colour =
                                "inverse colour of " + std::to_string(pixels) + " pixels, outside 1 to " +
                                std::to_string(INVERSE_COLOUR_PIXELS_MAX));
     }
-    const std::uint64_t component_bytes = std::uint64_t{pixels} * sizeof(std::int32_t);
+    // The samples each component reads: through the last pixel's, at its frame and offset.
+    std::uint64_t reach = pixels;
+    if (buffers.frame_samples != 0) {
+        const std::uint64_t last = pixels - 1, frame = last / buffers.frame_samples;
+        reach = frame * buffers.frame_stride + (last - frame * buffers.frame_samples) + 1;
+    }
     const std::array<const typename Device::Buffer*, INVERSE_COLOUR_BUFFERS> bound{&buffers.y0, &buffers.y1, &buffers.y2, &buffers.rgb};
-    const std::array<std::uint64_t, INVERSE_COLOUR_BUFFERS> needed{component_bytes, component_bytes, component_bytes, inverse_colour_rgb_bytes(pixels)};
+    const std::array<std::uint64_t, INVERSE_COLOUR_BUFFERS> needed{reach * sizeof(std::int32_t), (reach + buffers.y1_offset) * sizeof(std::int32_t),
+                                                                   (reach + buffers.y2_offset) * sizeof(std::int32_t), inverse_colour_rgb_bytes(pixels)};
     for (std::size_t at = 0; at < bound.size(); ++at) {
         if (bound[at]->bytes() >= needed[at]) continue;
         return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT,
@@ -219,10 +217,89 @@ inline constexpr auto record_inverse_colour =
                                " bytes, below the " + std::to_string(needed[at]) + " that " + std::to_string(pixels) + " pixels need");
     }
     const std::uint32_t groups = (pixels + INVERSE_COLOUR_PIXELS_A_GROUP - 1) / INVERSE_COLOUR_PIXELS_A_GROUP;
+    const std::array<std::uint32_t, 5> constants{pixels, buffers.frame_samples, buffers.frame_stride, buffers.y1_offset, buffers.y2_offset};
     return device.dispatch(Dispatch<Device>{.pipeline       = pipeline,
                                             .groups         = {groups, 1, 1},
-                                            .push_constants = std::as_bytes(std::span(&pixels, 1)),
+                                            .push_constants = std::as_bytes(std::span(constants)),
                                             .buffers        = bound});
+};
+
+// ---------------------------------------------------------------------------------------------------
+// The inverse wavelet stage (RTM Device_04): every plane of a batch, a level's pass at a time.
+// ---------------------------------------------------------------------------------------------------
+
+/// The buffers of the inverse wavelet stage: a batch's planes (int32_t samples, in the wavelet's layout, as the HT
+/// cleanup stage leaves them) and a scratch buffer as large; and the batch's shape: `plane_count` planes of `width` x
+/// `height` samples one after another, each a tile-component at origin (x0, y0) decomposed `levels` times.
+template <DeviceTypes Device>
+struct WaveletBuffers {
+    const typename Device::Buffer& planes;
+    const typename Device::Buffer& scratch;
+    std::uint32_t                  plane_count = 0;
+    std::uint32_t                  width = 0, height = 0, x0 = 0, y0 = 0, levels = 0;
+};
+constexpr std::size_t INVERSE_53_BUFFERS = 2;
+constexpr std::size_t INVERSE_53_WORDS   = 6;   ///< the shader's Pass: plane samples, stride, width, height, odd, vertical
+
+/// The inverse wavelet stage's pipeline, made once per device.
+inline constexpr auto make_inverse_53 =
+    []<RecordingDevice Device>(Device& device, std::optional<typename Device::Pipeline>& pipeline) noexcept -> Result {
+    return device.create_pipeline(PipelineDesc{.spirv               = Shaders::INVERSE_53,
+                                               .entry               = "main",
+                                               .buffers             = INVERSE_53_BUFFERS,
+                                               .push_constant_bytes = INVERSE_53_WORDS * WORD_BYTES},
+                                  pipeline);
+};
+
+/**
+ * @brief Records the reversible 5/3 wavelet's inverse (T.800 F.3.8, 2D_SR) of every plane of a batch, the GPU form
+ * of Iris::SIMD::inverse_reversible_53, which it equals sample for sample: at each level from the lowest resolution
+ * up, a pass over the level's region's rows from `planes` into `scratch`, then one over its columns back, so the
+ * planes hold the samples when the recording's last pass completes.
+ *
+ * @param device The device recording it. @param pipeline From make_inverse_53 on `device`.
+ * @param buffers Made by `device`, each at least plane_count x width x height int32_t values; `plane_count` from 1 to
+ * WORKGROUPS_MAX, `levels` at most SIMD::WAVELET_LEVELS_MAX, and a plane's samples within a workgroup grid.
+ * @return Success; a failure with HeadersError::SIMD_INVALID_ARGUMENT naming the value when a buffer is too short or
+ * a count is out of range, or the device's failure.
+ */
+inline constexpr auto record_inverse_53 =
+    []<RecordingDevice Device>(Device& device, const typename Device::Pipeline& pipeline,
+                               const WaveletBuffers<Device>& buffers) noexcept -> Result {
+    const auto refuse = [](const std::string& why) {
+        return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT, "inverse wavelet: " + why);
+    };
+    const std::uint64_t plane_samples = std::uint64_t{buffers.width} * buffers.height;
+    if (buffers.plane_count == 0 || buffers.plane_count > WORKGROUPS_MAX)
+        return refuse(std::to_string(buffers.plane_count) + " planes, outside 1 to " + std::to_string(WORKGROUPS_MAX));
+    if (buffers.levels > SIMD::WAVELET_LEVELS_MAX) return refuse(std::to_string(buffers.levels) + " levels");
+    if (plane_samples == 0 || (plane_samples + Shaders::INVERSE_53_WORKGROUP - 1) / Shaders::INVERSE_53_WORKGROUP > WORKGROUPS_MAX)
+        return refuse("planes of " + std::to_string(buffers.width) + " x " + std::to_string(buffers.height) + " samples");
+    const std::uint64_t needed = plane_samples * buffers.plane_count * sizeof(std::int32_t);
+    if (buffers.planes.bytes() < needed || buffers.scratch.bytes() < needed)
+        return refuse("buffers of " + std::to_string(buffers.planes.bytes()) + " and " + std::to_string(buffers.scratch.bytes()) +
+                      " bytes, below the " + std::to_string(needed) + " the planes need");
+    for (std::uint32_t level = buffers.levels; level >= 1; --level) {
+        // Level k's region (T.800 B.5): ceil(origin / 2^(k-1)) to ceil((origin + size) / 2^(k-1)).
+        const std::uint64_t scale = std::uint64_t{1} << (level - 1);
+        const std::uint64_t first_x = (buffers.x0 + scale - 1) / scale, end_x = (std::uint64_t{buffers.x0} + buffers.width + scale - 1) / scale;
+        const std::uint64_t first_y = (buffers.y0 + scale - 1) / scale, end_y = (std::uint64_t{buffers.y0} + buffers.height + scale - 1) / scale;
+        const auto width = static_cast<std::uint32_t>(end_x - first_x), height = static_cast<std::uint32_t>(end_y - first_y);
+        if (width == 0 || height == 0) continue;
+        const std::uint32_t groups = (width * height + Shaders::INVERSE_53_WORKGROUP - 1) / Shaders::INVERSE_53_WORKGROUP;
+        for (std::uint32_t vertical = 0; vertical < 2; ++vertical) {   // the rows, then the columns (T.800 F.3.2)
+            const std::array<std::uint32_t, INVERSE_53_WORDS> pass{static_cast<std::uint32_t>(plane_samples), buffers.width, width, height,
+                                                                   static_cast<std::uint32_t>((vertical ? first_y : first_x) & 1), vertical};
+            const std::array<const typename Device::Buffer*, INVERSE_53_BUFFERS> bound{vertical ? &buffers.scratch : &buffers.planes,
+                                                                                     vertical ? &buffers.planes : &buffers.scratch};
+            const Result recorded = device.dispatch(Dispatch<Device>{.pipeline       = pipeline,
+                                                                     .groups         = {groups, buffers.plane_count, 1},
+                                                                     .push_constants = std::as_bytes(std::span(pass)),
+                                                                     .buffers        = bound});
+            if (recorded.failed()) return recorded;
+        }
+    }
+    return Result::success();
 };
 
 // ---------------------------------------------------------------------------------------------------
@@ -328,114 +405,127 @@ inline constexpr auto record_ht_cleanup =
 };
 
 // ---------------------------------------------------------------------------------------------------
-// The rudimentary Vulkan device.
+// A batch of frames through the three stages (RTM Device_06): the layout, the stages and the buffers, the recording
+// and each frame's outcome, so every host that batches frames (Iris-Slide's device, Iris-Core's) shares them and keeps
+// only its own memory, submission and read-back.
 // ---------------------------------------------------------------------------------------------------
 
-/// What a VulkanDevice is made with. `validation` enables the Khronos validation layer and counts
-/// the errors it reports (validation_errors); creation fails naming the layer when it is absent.
-struct VulkanDeviceDesc {
-    bool validation = false;
+/// The most frames a batch: 32 frames of 240 x 240 are 22 MiB of planes, and on RMS2272 a batch of 32 matched 64 and
+/// beat 8 and 16 (measured 2026-12-13 on a parent build's device, the encode's tile phase 17.0 s, 17.2 s and 17.5 s at
+/// 32, 64 and 16).
+constexpr std::uint32_t FRAMES_MAX = 32;
+/// Zero bytes after each codestream in the codestream buffer, so a stage reading a word past a segment's last
+/// byte reads zeros.
+constexpr std::uint32_t CODESTREAM_PAD = WORD_BYTES;
+/// A frame's components, joined by the reversible colour transform: the subset the stages decode.
+constexpr std::uint32_t COMPONENTS_RGB = 3;
+
+/// A batch of frames laid out for the stages (take_frames): the frames offered, and of those the frames taken (each
+/// `width` x `height`, the batch's shape), each one's place among the frames offered, its first block, its
+/// codestream's byte offset in the codestream buffer (word-aligned, CODESTREAM_PAD zeros after it) and its planes
+/// after the frame before's; the blocks of them all.
+struct FrameBatchLayout {
+    std::uint32_t              width = 0, height = 0;
+    std::uint32_t              offered = 0;
+    std::vector<CleanupBlock>  blocks;
+    std::vector<std::uint32_t> taken;
+    std::vector<std::uint32_t> first_block;
+    std::vector<std::uint32_t> offsets;
+    CleanupFrame               shape {};
+    std::uint32_t              codestream_bytes = 0;
+    std::uint32_t              plane_samples    = 0;
 };
 
-class VulkanDevice_t;
-/// The device, held by every caller and by every resource it made, so it outlives the last of them.
-using VulkanDevice = std::shared_ptr<VulkanDevice_t>;
-
 /**
- * @brief A device on the system's Vulkan loader, loaded at run time: a discrete GPU first, then
- * an integrated one, then any other with Vulkan 1.3 and a compute queue. Called on one thread at a
- * time, since the loader's instance entry points it loads are shared by every device.
- * @return Success with `device` made. A warning with `device` empty when the system has no Vulkan
- * loader, no driver, or no device with Vulkan 1.3 and a compute queue: an expected outcome, on
- * which the caller runs the CPU kernels; its message says which. A failure, with `device` empty,
- * naming the validation layer asked for and absent, or the Vulkan call that failed, with
- * HeadersError::SIMD_INVALID_ARGUMENT, or SIMD_ALLOCATION_FAILED when out of memory.
+ * @brief Lays `codestreams` out as `batch`'s frames, taking each the stages decode: the subset decode_frame decodes,
+ * `batch.width` x `batch.height` with the origin and levels of the frames taken before it, its planes within
+ * `plane_bytes_max` with theirs, and every size frame_buffer_sizes gives within 32 bits. A frame left out is its host's
+ * to decode on the CPU.
+ * @return The codestreams taken, in order. Throws std::bad_alloc where the layout's vectors cannot grow.
  */
-[[nodiscard]] Result create_vulkan_device (const VulkanDeviceDesc& desc, VulkanDevice& device) noexcept;
+[[nodiscard]] std::vector<std::span<const std::uint8_t>> take_frames (FrameBatchLayout& batch, std::span<const std::span<const std::uint8_t>> codestreams,
+                                                                      std::uint64_t plane_bytes_max);
 
-/**
- * @brief The rudimentary device: one compute queue, plain submissions, one memory allocation a
- * buffer (so at most the driver's maxMemoryAllocationCount buffers live at once, at least 4096). It
- * offers ComputeDevice's operations and nothing more. One thread uses it at a time.
- */
-class VulkanDevice_t : public std::enable_shared_from_this<VulkanDevice_t> {
-    struct Key {
-        explicit Key () = default;
-    };
-public:
-    /// The device's Vulkan objects, defined in src/IrisHtj2kVulkan.cpp, where Vulkan is included.
-    struct State;
+/// The bytes each buffer of a batch needs: the codestreams, the blocks, the planes (the wavelet's scratch as many), a
+/// status word a block, and the frames' pixels, RGB8 frame after frame in the order taken.
+struct FrameBufferSizes {
+    std::uint32_t codestream = 0, blocks = 0, planes = 0, status = 0, rgb = 0;
+};
+[[nodiscard]] FrameBufferSizes frame_buffer_sizes (const FrameBatchLayout& batch) noexcept;
 
-    /// What a buffer and a pipeline share: their device, held so it outlives them, and their slot
-    /// in it, retired when the handle goes and destroyed once the GPU has finished every
-    /// submission that used it.
-    class Resource {
-    public:
-        Resource (const Resource&) = delete;
-        Resource& operator= (const Resource&) = delete;
-        Resource (Resource&& other) noexcept;
-        Resource& operator= (Resource&& other) noexcept;
-        ~Resource ();
-    protected:
-        enum class Kind : std::uint8_t { BUFFER, PIPELINE };
-        Resource (VulkanDevice device, Kind kind, std::uint32_t slot) noexcept;
-    private:
-        friend class VulkanDevice_t;
-        void retire () noexcept;
-        VulkanDevice  _device;
-        Kind          _kind = Kind::BUFFER;
-        std::uint32_t _slot = 0;
-    };
+/// Whether taken frame `at` of `batch` (its place in the order taken) decoded: its every block's status in `statuses`,
+/// the cleanup stage's, read back, DECODED. For a host whose frames stay on the device, where decoded_frames needs them read back.
+[[nodiscard]] bool is_frame_decoded (const FrameBatchLayout& batch, std::size_t at, std::span<const std::uint32_t> statuses) noexcept;
 
-    class Buffer : public Resource {
-    public:
-        [[nodiscard]] std::uint32_t bytes () const noexcept { return _bytes; }
-        [[nodiscard]] Memory memory () const noexcept { return _memory; }
-    private:
-        friend class VulkanDevice_t;
-        Buffer (VulkanDevice device, std::uint32_t slot, std::uint32_t bytes, Memory memory) noexcept
-            : Resource(std::move(device), Kind::BUFFER, slot), _bytes(bytes), _memory(memory) {}
-        std::uint32_t _bytes  = 0;
-        Memory        _memory = Memory::DEVICE_LOCAL;
-    };
+/// Each frame offered to `batch`, its pixels within `rgb` (the batch's pixels as record_frames wrote them, read back)
+/// where its every block decoded (is_frame_decoded), else empty: the CPU's to decode.
+[[nodiscard]] std::vector<std::span<const std::uint8_t>> decoded_frames (const FrameBatchLayout& batch, std::span<const std::uint32_t> statuses,
+                                                                         std::span<const std::uint8_t> rgb);
 
-    class Pipeline : public Resource {
-    private:
-        friend class VulkanDevice_t;
-        Pipeline (VulkanDevice device, std::uint32_t slot) noexcept : Resource(std::move(device), Kind::PIPELINE, slot) {}
-    };
-
-    VulkanDevice_t (Key key, std::unique_ptr<State> state) noexcept;
-    VulkanDevice_t (const VulkanDevice_t&) = delete;
-    VulkanDevice_t& operator= (const VulkanDevice_t&) = delete;
-    VulkanDevice_t (VulkanDevice_t&&) = delete;
-    VulkanDevice_t& operator= (VulkanDevice_t&&) = delete;
-    /// Runs once the last owner and the last resource are gone: waits for the GPU to finish (a
-    /// cold path), then frees every Vulkan object. Work recorded and never submitted is dropped.
-    ~VulkanDevice_t ();
-
-    [[nodiscard]] Result create_pipeline (const PipelineDesc& desc, std::optional<Pipeline>& pipeline) noexcept;
-    [[nodiscard]] Result create_buffer (const BufferDesc& desc, std::optional<Buffer>& buffer) noexcept;
-    [[nodiscard]] Result write_buffer (const Buffer& buffer, std::size_t offset, std::span<const std::byte> bytes) noexcept;
-    [[nodiscard]] Result copy_buffer (const Buffer& from, const Buffer& to) noexcept;
-    [[nodiscard]] Result dispatch (const Dispatch<VulkanDevice_t>& dispatch) noexcept;
-    [[nodiscard]] Result submit (Ticket& ticket) noexcept;
-    [[nodiscard]] bool is_complete (Ticket ticket) noexcept;
-    void poll () noexcept;
-    [[nodiscard]] Result mapped (const Buffer& buffer, std::span<const std::byte>& bytes) noexcept;
-    [[nodiscard]] Result flush (std::chrono::nanoseconds bound) noexcept;
-
-    /// The name the driver gives the physical device.
-    [[nodiscard]] std::string_view name () const noexcept;
-    /// The errors the validation layer has reported since the device was made; 0 without validation.
-    [[nodiscard]] std::uint64_t validation_errors () const noexcept;
-
-private:
-    friend Result create_vulkan_device (const VulkanDeviceDesc& desc, VulkanDevice& device) noexcept;
-    std::unique_ptr<State> _state;
+/// The three stages' pipelines and the cleanup's tables, made once a device (make_frame_stages).
+template <RecordingDevice Device>
+struct FrameStages {
+    std::optional<typename Device::Pipeline> cleanup, wavelet, colour;
+    std::optional<typename Device::Buffer>   tables;
+};
+/// A batch's device-local buffers, grown to the batches they serve (grow_frame_run).
+template <RecordingDevice Device>
+struct FrameRun {
+    std::optional<typename Device::Buffer> codestream, blocks, planes, scratch, status, rgb;
 };
 
-static_assert(ComputeDevice<VulkanDevice_t>, "the rudimentary device offers every operation a stage and a host use");
+/// The three stages' pipelines and the cleanup's tables on `device`, the tables written.
+inline constexpr auto make_frame_stages = []<ComputeDevice Device>(Device& device, FrameStages<Device>& stages) noexcept -> Result {
+    Result made = make_ht_cleanup(device, stages.cleanup);
+    if (made.succeeded()) made = make_inverse_53(device, stages.wavelet);
+    if (made.succeeded()) made = make_inverse_colour(device, stages.colour);
+    const std::span<const std::uint32_t> tables = ht_cleanup_tables();
+    if (made.succeeded()) made = device.create_buffer(BufferDesc{.bytes = static_cast<std::uint32_t>(tables.size_bytes())}, stages.tables);
+    if (made.succeeded()) made = device.write_buffer(*stages.tables, 0, std::as_bytes(tables));
+    return made;
+};
+
+/// Each of `run`'s buffers made anew where it holds fewer bytes than `batch` needs. Pre: no submission that reads one is
+/// outstanding, since the old one is released (as the device releases a buffer).
+inline constexpr auto grow_frame_run = []<ComputeDevice Device>(Device& device, FrameRun<Device>& run, const FrameBatchLayout& batch) noexcept -> Result {
+    const FrameBufferSizes sizes = frame_buffer_sizes(batch);
+    const std::array<std::pair<std::optional<typename Device::Buffer>*, std::uint32_t>, 6> needs{
+        {{&run.codestream, sizes.codestream}, {&run.blocks, sizes.blocks}, {&run.planes, sizes.planes},
+         {&run.scratch, sizes.planes}, {&run.status, sizes.status}, {&run.rgb, sizes.rgb}}};
+    for (const auto& [buffer, bytes] : needs) {
+        if (*buffer && (*buffer)->bytes() >= bytes) continue;
+        buffer->reset();
+        const Result made = device.create_buffer(BufferDesc{.bytes = std::max(bytes, WORD_BYTES)}, *buffer);
+        if (made.failed()) return made;
+    }
+    return Result::success();
+};
+
+/**
+ * @brief Records a batch's three stages on `run`: the HT cleanup of every block, the inverse wavelet of every plane and
+ * the inverse colour transform of every frame into `run.rgb`, interleaved RGB8 frame after frame in the order taken.
+ * Pre: `run` grown to the batch, its codestream and blocks written as the layout says.
+ * @return Success; a failure naming the value when `batch` takes no frame, or a stage's failure.
+ */
+inline constexpr auto record_frames =
+    []<RecordingDevice Device>(Device& device, const FrameStages<Device>& stages, const FrameRun<Device>& run, const FrameBatchLayout& batch) noexcept -> Result {
+    if (batch.taken.empty()) {
+        return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT, "a batch of frames that takes none");
+    }
+    const auto frames = static_cast<std::uint32_t>(batch.taken.size());
+    const std::uint32_t frame_samples = batch.width * batch.height;
+    Result recorded = record_ht_cleanup(device, *stages.cleanup,
+                                        CleanupBuffers<Device>{*run.codestream, *run.blocks, *stages.tables, *run.planes, *run.status,
+                                                               static_cast<std::uint32_t>(batch.blocks.size())});
+    if (recorded.failed()) return recorded;
+    recorded = record_inverse_53(device, *stages.wavelet,
+                                 WaveletBuffers<Device>{*run.planes, *run.scratch, frames * COMPONENTS_RGB, batch.width, batch.height,
+                                                        batch.shape.x0, batch.shape.y0, batch.shape.levels});
+    if (recorded.failed()) return recorded;
+    return record_inverse_colour(device, *stages.colour,
+                                 ColourBuffers<Device>{*run.planes, *run.planes, *run.planes, *run.rgb, frames * frame_samples,
+                                                       frame_samples, COMPONENTS_RGB * frame_samples, frame_samples, 2 * frame_samples});
+};
 
 } // namespace Htj2k
 } // namespace Iris
