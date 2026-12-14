@@ -1,8 +1,9 @@
 /**
  * @file IrisHtj2kCleanupStage.cpp
- * @brief The host's side of the HT cleanup stage (IrisHtj2kDevice.hpp): its tables and its block descriptors.
+ * @brief The host's side of the HT cleanup stage and of a batch of frames (IrisHtj2kDevice.hpp): the cleanup's
+ * tables and block descriptors, and a batch's layout, buffer sizes and outcome.
  *
- * RTM Device_03
+ * RTM Device_03, Device_06
  *
  * Built with the device layer (IRIS_HTJ2K_GPU). The tables are the CPU block decoder's own, so the two read every
  * codeword alike; the descriptors come from the same tier 2 the CPU's frame decoder runs.
@@ -70,6 +71,8 @@ bool take_frame (FrameBatchLayout& batch, std::span<const std::uint8_t> codestre
         return false;
     const std::size_t blocks_before = batch.blocks.size();
     CleanupFrame layout {};
+    // A frame whose tier 2 is refused, or whose blocks cannot be held, is left to the host's CPU decode, which reads
+    // it again and names why it fails, so the reason here is not kept.
     if (append_cleanup_blocks(codestream, batch.codestream_bytes, batch.plane_samples, batch.blocks, layout).failed()) return false;
     const bool same_shape = layout.width == batch.width && layout.height == batch.height &&
                             (batch.taken.empty() || (layout.x0 == batch.shape.x0 && layout.y0 == batch.shape.y0 && layout.levels == batch.shape.levels));
@@ -98,14 +101,20 @@ bool is_frame_decoded (const FrameBatchLayout& batch, std::size_t at, std::span<
     return true;
 }
 
-std::vector<std::span<const std::uint8_t>> take_frames (FrameBatchLayout& batch, std::span<const std::span<const std::uint8_t>> codestreams,
-                                                        std::uint64_t plane_bytes_max)
+Result take_frames (FrameBatchLayout& batch, std::span<const std::span<const std::uint8_t>> codestreams, std::uint64_t plane_bytes_max,
+                    std::vector<std::span<const std::uint8_t>>& taken) noexcept
 {
-    std::vector<std::span<const std::uint8_t>> taken;
-    batch.offered = static_cast<std::uint32_t>(codestreams.size());
-    for (std::size_t frame = 0; frame < codestreams.size(); ++frame)
-        if (take_frame(batch, codestreams[frame], static_cast<std::uint32_t>(frame), plane_bytes_max)) taken.push_back(codestreams[frame]);
-    return taken;
+    taken.clear();
+    try {
+        batch.offered = static_cast<std::uint32_t>(codestreams.size());
+        for (std::size_t frame = 0; frame < codestreams.size(); ++frame)
+            if (take_frame(batch, codestreams[frame], static_cast<std::uint32_t>(frame), plane_bytes_max)) taken.push_back(codestreams[frame]);
+        return Result::success();
+    } catch (const std::bad_alloc&) {
+        batch = {};
+        taken.clear();
+        return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_ALLOCATION_FAILED, "a batch of " + std::to_string(codestreams.size()) + " frames: out of memory");
+    }
 }
 
 FrameBufferSizes frame_buffer_sizes (const FrameBatchLayout& batch) noexcept
@@ -119,14 +128,19 @@ FrameBufferSizes frame_buffer_sizes (const FrameBatchLayout& batch) noexcept
             .rgb        = static_cast<std::uint32_t>(inverse_colour_rgb_bytes(pixels))};
 }
 
-std::vector<std::span<const std::uint8_t>> decoded_frames (const FrameBatchLayout& batch, std::span<const std::uint32_t> statuses,
-                                                           std::span<const std::uint8_t> rgb)
+Result decoded_frames (const FrameBatchLayout& batch, std::span<const std::uint32_t> statuses, std::span<const std::uint8_t> rgb,
+                       std::vector<std::span<const std::uint8_t>>& frames) noexcept
 {
     const std::size_t frame_bytes = std::size_t {batch.width} * batch.height * COMPONENTS_RGB;
-    std::vector<std::span<const std::uint8_t>> frames(batch.offered);
+    frames.clear();
+    try {
+        frames.resize(batch.offered);
+    } catch (const std::bad_alloc&) {
+        return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_ALLOCATION_FAILED, "the outcome of " + std::to_string(batch.offered) + " frames: out of memory");
+    }
     for (std::size_t at = 0; at < batch.taken.size(); ++at)
         if (rgb.size() >= (at + 1) * frame_bytes && is_frame_decoded(batch, at, statuses)) frames[batch.taken[at]] = rgb.subspan(at * frame_bytes, frame_bytes);
-    return frames;
+    return Result::success();
 }
 
 } // namespace Htj2k

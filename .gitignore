@@ -1,3 +1,4 @@
 /build
 /build-*
+/dependencies
 .DS_Store

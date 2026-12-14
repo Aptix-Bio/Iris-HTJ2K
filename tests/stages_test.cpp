@@ -174,7 +174,8 @@ TEST_CASE("A batch lays its frames out word-aligned after each other, takes only
     batch.width = batch.height = 240;
     // Another size, other levels than the frame taken before, a part the stages do not decode and an empty codestream
     // are left out; the frames taken lie word-aligned after each other, each its pad after it.
-    const std::vector<std::span<const std::uint8_t>> taken = take_frames(batch, spans, ROOM);
+    std::vector<std::span<const std::uint8_t>> taken;
+    REQUIRE(take_frames(batch, spans, ROOM, taken).succeeded());
     REQUIRE(taken.size() == 2);
     CHECK(taken[0].data() == offered[0].data());
     CHECK(taken[1].data() == offered[5].data());
@@ -189,7 +190,9 @@ TEST_CASE("A batch lays its frames out word-aligned after each other, takes only
     // No room for a third frame's planes: it is left out, the batch as it was.
     FrameBatchLayout full = batch;
     const std::span<const std::uint8_t> one[] {first};
-    CHECK(take_frames(full, one, std::uint64_t {batch.plane_samples} * sizeof(std::int32_t)).empty());
+    std::vector<std::span<const std::uint8_t>> none_taken;
+    REQUIRE(take_frames(full, one, std::uint64_t {batch.plane_samples} * sizeof(std::int32_t), none_taken).succeeded());
+    CHECK(none_taken.empty());
     CHECK(full.blocks.size() == batch.blocks.size());
     CHECK(full.taken.size() == 2);
 
@@ -226,16 +229,18 @@ TEST_CASE("A batch lays its frames out word-aligned after each other, takes only
     const std::size_t frame_bytes = std::size_t {240} * 240 * 3;
     const std::vector<std::uint8_t> rgb(2 * frame_bytes);
     std::vector<std::uint32_t> statuses(batch.blocks.size(), static_cast<std::uint32_t>(CleanupStatus::DECODED));
-    std::vector<std::span<const std::uint8_t>> decoded = decoded_frames(batch, statuses, rgb);
+    std::vector<std::span<const std::uint8_t>> decoded;
+    REQUIRE(decoded_frames(batch, statuses, rgb, decoded).succeeded());
     REQUIRE(decoded.size() == offered.size());
     CHECK(decoded[0].data() == rgb.data());
     CHECK(decoded[5].data() == rgb.data() + frame_bytes);
     CHECK(decoded[1].empty());
     statuses.back() = static_cast<std::uint32_t>(CleanupStatus::SEGMENT);
-    decoded = decoded_frames(batch, statuses, rgb);
+    REQUIRE(decoded_frames(batch, statuses, rgb, decoded).succeeded());
     CHECK(decoded[0].size() == frame_bytes);
     CHECK(decoded[5].empty());
-    CHECK(decoded_frames(batch, std::span(statuses).first(first_blocks), rgb)[5].empty());   // statuses short of its blocks
+    REQUIRE(decoded_frames(batch, std::span(statuses).first(first_blocks), rgb, decoded).succeeded());
+    CHECK(decoded[5].empty());   // statuses short of its blocks
 
     FrameBatchLayout none;
     none.width = none.height = 240;

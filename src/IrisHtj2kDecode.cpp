@@ -45,6 +45,10 @@ constexpr std::uint16_t SOC = 0xFF4F, CAP = 0xFF50, SIZ = 0xFF51, COD = 0xFF52, 
                         SOP = 0xFF91, EPH = 0xFF92, SOD = 0xFF93, EOC = 0xFFD9;
 constexpr std::uint8_t  STYLE_HT = 0x40, STYLE_MIXED = 0x80;   // COD's code-block style (T.814 A.2)
 constexpr std::uint32_t COMPONENTS = 3;                       // the components this decoder writes as RGB
+// COD's progression orders (T.800 Table A.16): LRCP, RLCP and RPCL loop resolutions first, PCRL and CPRL components.
+constexpr std::uint32_t PROGRESSION_PCRL = 3, PROGRESSION_CPRL = 4;
+constexpr std::uint32_t RESOLUTIONS_MAX = SIMD::WAVELET_LEVELS_MAX + 1;           // a resolution each level, and the lowest
+constexpr std::uint32_t BANDS_MAX = 3 * SIMD::WAVELET_LEVELS_MAX + 1;             // three detail bands a level, and the lowest
 
 Result refuse (const std::string& why)
 {
@@ -86,9 +90,9 @@ struct Header {
     std::uint32_t progression = 0, layers = 0, transform = 0, mct = 0, levels = 0;
     std::uint32_t xcb = 0, ycb = 0, style = 0;             // exponents
     bool          sop = false, eph = false, has_precincts = false;
-    std::array<std::uint8_t, 33> precincts {};             // PPx | PPy << 4, a resolution each
+    std::array<std::uint8_t, RESOLUTIONS_MAX> precincts {};   // PPx | PPy << 4, a resolution each
     std::uint32_t guard_bits = 0, quantized_bands = 0;
-    std::array<std::uint8_t, 97> exponents {};             // epsilon_b, 3 levels + 1 of them
+    std::array<std::uint8_t, BANDS_MAX> exponents {};         // epsilon_b, a band each
     std::size_t   tile_part = 0;                           // the first SOT
 };
 
@@ -140,9 +144,10 @@ Result read_header (std::span<const std::uint8_t> codestream, Header& header)
                 header.progression = body.u8(); header.layers = body.u16(); header.mct = body.u8();
                 header.levels = body.u8(); header.xcb = body.u8() + 2; header.ycb = body.u8() + 2;
                 header.style = body.u8(); header.transform = body.u8();
-                if (header.progression > 4) return refuse("progression order " + std::to_string(header.progression));
+                if (header.progression > PROGRESSION_CPRL) return refuse("progression order " + std::to_string(header.progression));
                 if (header.layers != 1) return refuse(std::to_string(header.layers) + " quality layers; one is decoded");
-                if (header.levels > 32) return refuse(std::to_string(header.levels) + " decomposition levels, above 32");
+                if (header.levels > SIMD::WAVELET_LEVELS_MAX)
+                    return refuse(std::to_string(header.levels) + " decomposition levels, above " + std::to_string(SIMD::WAVELET_LEVELS_MAX));
                 if (header.xcb > 10 || header.ycb > 10 || header.xcb + header.ycb > 12)
                     return refuse("code blocks of 2^" + std::to_string(header.xcb) + " x 2^" + std::to_string(header.ycb));
                 if ((header.style & (STYLE_HT | STYLE_MIXED)) != STYLE_HT) return refuse("code-block style " + hex(header.style) + ": not every block is HT");
@@ -406,7 +411,7 @@ Result read_packet (const Header& header, Scratch& scratch, std::uint32_t compon
     const std::uint32_t nodes_a_component = static_cast<std::uint32_t>(scratch.nodes.size() / header.components);
     if (header.sop && data.size() - at >= 6 && data[at] == 0xFF && data[at + 1] == (SOP & 0xFF)) at += 6;
     HeaderBits bits {.data = data, .at = at};
-    const auto truncated = [&]() { return refuse("a packet header of component " + std::to_string(component) + ", resolution " +
+    const auto truncated = [component, resolution]() { return refuse("a packet header of component " + std::to_string(component) + ", resolution " +
                                                  std::to_string(resolution) + " runs past the tile's data"); };
     std::uint32_t present;
     if (!bits.bit(present)) return truncated();
@@ -478,7 +483,7 @@ Result read_packets (const Header& header, Scratch& scratch, std::span<const std
 {
     std::size_t at = 0;
     const std::uint32_t resolutions = header.levels + 1;
-    const bool component_first = header.progression >= 3;   // PCRL and CPRL; LRCP, RLCP and RPCL loop resolutions first
+    const bool component_first = header.progression >= PROGRESSION_PCRL;
     for (std::uint32_t outer = 0; outer < (component_first ? header.components : resolutions); ++outer)
         for (std::uint32_t inner = 0; inner < (component_first ? resolutions : header.components); ++inner) {
             const Result read = component_first ? read_packet(header, scratch, outer, inner, data, at)

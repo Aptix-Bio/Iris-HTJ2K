@@ -62,16 +62,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Refresh the package index (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update
       - name: Install Ninja (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends ninja-build
+        run: sudo apt-get install --yes --no-install-recommends ninja-build
+      # Slang's compiler at its pin, by SHA-256, so every cell builds the GPU stages and runs their tests, which
+      # record on a device that keeps what each stage asks of it and need no GPU (CONTRIBUTING.md rule 10).
+      - name: Fetch slangc
+        run: cmake -P cmake/fetch_slang.cmake
       # Every dependency fetched at its pin (rule 6): no cell has them installed, and an image's package
       # could differ from the pin.
-      - name: Build and run every test
+      - name: Configure
         env:
           CONFIGURE: ${{ matrix.configure }}
-        run: |
-          # shellcheck disable=SC2086  # CONFIGURE is a list of flags from the matrix
-          cmake -S . -B build $CONFIGURE -DCMAKE_BUILD_TYPE=Release -DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER
-          cmake --build build --config Release
-          ctest --test-dir build -C Release --output-on-failure --no-tests=error
+        # shellcheck disable=SC2086  # CONFIGURE is a list of flags from the matrix
+        run: cmake -S . -B build $CONFIGURE -DCMAKE_BUILD_TYPE=Release -DIRIS_HTJ2K_GPU=ON -DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER
+      - name: Build
+        run: cmake --build build --config Release
+      - name: Run every test
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error

@@ -64,14 +64,16 @@ target_link_libraries(IrisHtj2k PUBLIC Iris::IrisHeaders PRIVATE hwy::hwy)
 target_compile_options(IrisHtj2k PRIVATE ${IRIS_HTJ2K_WARNINGS})
 set_target_properties(IrisHtj2k PROPERTIES EXPORT_NAME Htj2k)
 
-# The GPU stages (IrisHtj2kDevice.hpp; RTM Device_01 to Device_05): their shaders, compiled from Slang to SPIR-V
-# and embedded in headers, and their recording functions, which run on the device a consumer supplies (Iris-Slide's
-# or Iris-Core's; DeviceQuestion_8). The library holds no Vulkan code. Off by default until the CI cells carry
-# Slang's compiler, so a consumer's build, Iris-Slide's port among them, is unchanged by it.
+# The GPU stages (IrisHtj2kDevice.hpp; RTM Device_01, Device_02, Device_03, Device_04, Device_05, Device_06): their
+# shaders, compiled from Slang to SPIR-V and embedded in headers, and their recording functions, which run on the
+# device a consumer supplies (DeviceQuestion_8). The library holds no Vulkan code. Off by default, so a consumer that
+# does not ask for them needs no Slang compiler; every CI cell builds them.
 option(IRIS_HTJ2K_GPU "Build the GPU stages' shaders and recording functions" OFF)
 if(IRIS_HTJ2K_GPU)
-    # slangc, a host tool: the Vulkan SDK's, or one on PATH, at the pinned release.
-    find_program(IRIS_HTJ2K_SLANGC slangc HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
+    # slangc, a host tool at the pinned release: the one cmake/fetch_slang.cmake fetched into dependencies/, else the
+    # Vulkan SDK's, or one on PATH.
+    find_program(IRIS_HTJ2K_SLANGC slangc
+                 HINTS "${CMAKE_CURRENT_SOURCE_DIR}/dependencies/slang-${IRIS_HTJ2K_DEP_SLANG}/bin" "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
     if(NOT IRIS_HTJ2K_SLANGC)
         message(FATAL_ERROR "IRIS_HTJ2K_GPU needs Slang's compiler, slangc ${IRIS_HTJ2K_DEP_SLANG}: searched PATH and "
                             "VULKAN_SDK ('$ENV{VULKAN_SDK}'). Install it, or configure with -DIRIS_HTJ2K_GPU=OFF.")
@@ -131,8 +133,8 @@ if(IRIS_HTJ2K_BUILD_TESTS)
     # RTM Transform_01, Transform_02: the kernels against T.800's equations. RTM Codestream_01, Tier2_01,
     # BlockDecode_01, FrameDecode_01: the frame decoder against T.800 and T.814.
     add_executable(IrisHtj2kTests tests/transforms_test.cpp tests/decode_test.cpp)
-    # RTM Device_01 to Device_05: the stages' recording functions, on a device that records their dispatches. The
-    # stages are held to the CPU kernels on a GPU where the device lives (Iris-Slide, Iris-Core).
+    # RTM Device_01, Device_02, Device_03, Device_04, Device_05, Device_06: the stages' recording functions, on a
+    # device that records their dispatches. The stages are held to the CPU kernels on a GPU where the device lives.
     if(IRIS_HTJ2K_GPU)
         target_sources(IrisHtj2kTests PRIVATE tests/stages_test.cpp)
     endif()
@@ -147,6 +149,9 @@ endif()
 # dependencies to find again and a fetched copy is installed nowhere.
 get_target_property(headers_imported Iris::IrisHeaders IMPORTED)
 get_target_property(hwy_imported hwy::hwy IMPORTED)
+if(NOT (headers_imported AND hwy_imported) AND NOT PROJECT_IS_TOP_LEVEL)
+    message(WARNING "Iris-HTJ2K installs no CMake package: Iris-Headers or Highway was fetched, not found as a package")
+endif()
 if(headers_imported AND hwy_imported)
     install(TARGETS IrisHtj2k EXPORT IrisHtj2kTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})

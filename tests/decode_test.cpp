@@ -87,7 +87,7 @@ TEST_CASE("A frame outside the subset decoded is refused, naming what it holds",
     CHECK(contains(decode(build({.levels = 33}), pixels), "33 decomposition levels"));
 }
 
-TEST_CASE("A truncated or malformed codestream is refused, never read past its end", "[Codestream_01][Tier2_01]")
+TEST_CASE("A truncated or malformed codestream is refused by name, each read within its bytes", "[Codestream_01][Tier2_01]")
 {
     const Bytes whole = build({});
     Bytes pixels(240 * 240 * 3);
@@ -125,6 +125,20 @@ TEST_CASE("The block decoder's known answers: one significant sample, its sign a
     CHECK(samples[0] == 1);
     REQUIRE(decode_quad(0x01, 0, 3));   // the cleanup two bit-planes up: 1 there, with the half bit below, is 6
     CHECK(samples[0] == -6);
+}
+
+// The step-2 kernel's lanes gather at most 25 MagSgn bits a sample (missing bit-planes + 2), which 8-bit frames never
+// reach; a block that may hold more is refused by name, as the decoder's other unsupported options are (decided
+// 2026-12-14 by the maintainer: one path, no scalar step 2 beside the kernel).
+TEST_CASE("A block whose samples may hold more MagSgn bits than the kernel's lanes gather is refused, naming its bit-planes", "[BlockDecode_01]")
+{
+    using Iris::Htj2k::Detail::decode_cleanup;
+    std::int32_t samples[4];
+    const std::uint8_t quad[] = {0x01, 0x62, 0x00};
+    REQUIRE(decode_cleanup(quad, 23, 25, 2, 2, samples, 2).succeeded());   // 25 bits: the kernel's
+    const Iris::Result refused = decode_cleanup(quad, 24, 25, 2, 2, samples, 2);
+    CHECK(refused.failed());
+    CHECK(contains(refused.message, "24 missing bit-planes"));
 }
 
 TEST_CASE("A block of no significant sample decodes to zeros", "[BlockDecode_01]")

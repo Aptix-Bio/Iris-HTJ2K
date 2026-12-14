@@ -6,7 +6,8 @@
  *
  * A GPU stage is its SPIR-V and a recording function, a lambda templated on the device type: it
  * names the buffers and the dispatches the stage needs through the device's operations, and holds
- * no queue, batching or memory policy, which are the device's. A stage needs only the operations
+ * no queue, submission or memory policy, which are the device's; how many frames a batch holds and the
+ * memory it may take are the caller's. A stage needs only the operations
  * RecordingDevice lists; ComputeDevice adds those a host needs to fill buffers, submit and read the
  * results. The consumer supplies the device (DeviceQuestion_8, amended 2026-12-13): Iris-Slide's open
  * Vulkan device, or Iris-Core's, so a program runs every GPU stage it has, these among them, on one device.
@@ -14,8 +15,8 @@
  * A stage's output stays where its buffer lies: device-local memory, where the next stage on the
  * same device reads it, or host-coherent memory, which the caller reads once the submission that
  * wrote it has completed. Shaders write device-local buffers; a host-coherent result is filled by
- * one copy recorded after them (copy_buffer), since a shader writing host memory across PCIe ran
- * several times slower (measured 2026-12-12 on a discrete GPU without resizable BAR).
+ * one copy the host records after them, since a shader writing host memory across PCIe ran several
+ * times slower (measured 2026-12-12 on a discrete GPU without resizable BAR).
  *
  * No Vulkan header is included here, and the library holds no Vulkan code: the stages' SPIR-V is in
  * the generated headers included below (CONTRIBUTING.md rule 7).
@@ -77,10 +78,6 @@ struct PipelineDesc {
     std::uint32_t                  buffers             = 0;
     std::uint32_t                  push_constant_bytes = 0;
 };
-
-/// A submission's place in its device's order: submissions complete in the order they were made,
-/// so one ticket complete means every earlier one is.
-using Ticket = std::uint64_t;
 
 /// A device's resource types: a pipeline and a buffer, each a move-only handle.
 template <class Device>
@@ -161,6 +158,7 @@ constexpr std::uint32_t INVERSE_COLOUR_PIXELS_A_GROUP =
 constexpr std::uint32_t INVERSE_COLOUR_PIXELS_MAX = INVERSE_COLOUR_PIXELS_A_GROUP * WORKGROUPS_MAX;
 /// The stage's buffers: y0, y1, y2 and rgb (ColourBuffers).
 constexpr std::size_t   INVERSE_COLOUR_BUFFERS    = 4;
+constexpr std::size_t   INVERSE_COLOUR_WORDS      = 5;   ///< the shader's Pass: pixels, frame samples, frame stride, y1 and y2 offsets
 static_assert(Shaders::INVERSE_COLOUR_PIXELS_AN_INVOCATION * SIMD::COLOUR_CHANNELS_RGB % WORD_BYTES == 0,
               "an invocation's pixels fill whole words, so no two invocations write one word");
 
@@ -176,7 +174,7 @@ inline constexpr auto make_inverse_colour =
     return device.create_pipeline(PipelineDesc{.spirv               = Shaders::INVERSE_COLOUR,
                                                .entry               = "main",
                                                .buffers             = INVERSE_COLOUR_BUFFERS,
-                                               .push_constant_bytes = 5 * WORD_BYTES},
+                                               .push_constant_bytes = INVERSE_COLOUR_WORDS * WORD_BYTES},
                                   pipeline);
 };
 
@@ -217,7 +215,7 @@ inline constexpr auto record_inverse_colour =
                                " bytes, below the " + std::to_string(needed[at]) + " that " + std::to_string(pixels) + " pixels need");
     }
     const std::uint32_t groups = (pixels + INVERSE_COLOUR_PIXELS_A_GROUP - 1) / INVERSE_COLOUR_PIXELS_A_GROUP;
-    const std::array<std::uint32_t, 5> constants{pixels, buffers.frame_samples, buffers.frame_stride, buffers.y1_offset, buffers.y2_offset};
+    const std::array<std::uint32_t, INVERSE_COLOUR_WORDS> constants{pixels, buffers.frame_samples, buffers.frame_stride, buffers.y1_offset, buffers.y2_offset};
     return device.dispatch(Dispatch<Device>{.pipeline       = pipeline,
                                             .groups         = {groups, 1, 1},
                                             .push_constants = std::as_bytes(std::span(constants)),
@@ -316,7 +314,7 @@ struct CleanupBlock {
     std::uint32_t bit_planes   = 0;   ///< missing MSBs | Kmax << 8
     std::uint32_t first_sample = 0;
     std::uint32_t stride       = 0;
-    std::uint32_t reserved[2]  = {0, 0};
+    std::array<std::uint32_t, 2> reserved {};
 };
 static_assert(sizeof(CleanupBlock) == 8 * WORD_BYTES, "a block is the shader's BLOCK_WORDS words");
 
@@ -406,14 +404,10 @@ inline constexpr auto record_ht_cleanup =
 
 // ---------------------------------------------------------------------------------------------------
 // A batch of frames through the three stages (RTM Device_06): the layout, the stages and the buffers, the recording
-// and each frame's outcome, so every host that batches frames (Iris-Slide's device, Iris-Core's) shares them and keeps
-// only its own memory, submission and read-back.
+// and each frame's outcome, so every host that batches frames shares them and keeps its own memory, submission and
+// read-back, and chooses how many frames a batch holds and the memory its planes may take.
 // ---------------------------------------------------------------------------------------------------
 
-/// The most frames a batch: 32 frames of 240 x 240 are 22 MiB of planes, and on RMS2272 a batch of 32 matched 64 and
-/// beat 8 and 16 (measured 2026-12-13 on a parent build's device, the encode's tile phase 17.0 s, 17.2 s and 17.5 s at
-/// 32, 64 and 16).
-constexpr std::uint32_t FRAMES_MAX = 32;
 /// Zero bytes after each codestream in the codestream buffer, so a stage reading a word past a segment's last
 /// byte reads zeros.
 constexpr std::uint32_t CODESTREAM_PAD = WORD_BYTES;
@@ -439,12 +433,13 @@ struct FrameBatchLayout {
 /**
  * @brief Lays `codestreams` out as `batch`'s frames, taking each the stages decode: the subset decode_frame decodes,
  * `batch.width` x `batch.height` with the origin and levels of the frames taken before it, its planes within
- * `plane_bytes_max` with theirs, and every size frame_buffer_sizes gives within 32 bits. A frame left out is its host's
- * to decode on the CPU.
- * @return The codestreams taken, in order. Throws std::bad_alloc where the layout's vectors cannot grow.
+ * `plane_bytes_max` with theirs, and every size frame_buffer_sizes gives within 32 bits. A frame left out, one the
+ * stages do not decode or whose tier 2 the CPU refuses, is its host's to decode on the CPU, whose decode names why.
+ * @param taken Set to the codestreams taken, in order.
+ * @return Success; SIMD_ALLOCATION_FAILED where the layout's vectors cannot grow, `batch` and `taken` then empty.
  */
-[[nodiscard]] std::vector<std::span<const std::uint8_t>> take_frames (FrameBatchLayout& batch, std::span<const std::span<const std::uint8_t>> codestreams,
-                                                                      std::uint64_t plane_bytes_max);
+[[nodiscard]] Result take_frames (FrameBatchLayout& batch, std::span<const std::span<const std::uint8_t>> codestreams,
+                                  std::uint64_t plane_bytes_max, std::vector<std::span<const std::uint8_t>>& taken) noexcept;
 
 /// The bytes each buffer of a batch needs: the codestreams, the blocks, the planes (the wavelet's scratch as many), a
 /// status word a block, and the frames' pixels, RGB8 frame after frame in the order taken.
@@ -457,10 +452,11 @@ struct FrameBufferSizes {
 /// the cleanup stage's, read back, DECODED. For a host whose frames stay on the device, where decoded_frames needs them read back.
 [[nodiscard]] bool is_frame_decoded (const FrameBatchLayout& batch, std::size_t at, std::span<const std::uint32_t> statuses) noexcept;
 
-/// Each frame offered to `batch`, its pixels within `rgb` (the batch's pixels as record_frames wrote them, read back)
-/// where its every block decoded (is_frame_decoded), else empty: the CPU's to decode.
-[[nodiscard]] std::vector<std::span<const std::uint8_t>> decoded_frames (const FrameBatchLayout& batch, std::span<const std::uint32_t> statuses,
-                                                                         std::span<const std::uint8_t> rgb);
+/// Sets `frames` to each frame offered to `batch`: its pixels within `rgb` (the batch's pixels as record_frames wrote
+/// them, read back) where its every block decoded (is_frame_decoded), else empty, the CPU's to decode.
+/// @return Success; SIMD_ALLOCATION_FAILED where `frames` cannot grow, `frames` then empty.
+[[nodiscard]] Result decoded_frames (const FrameBatchLayout& batch, std::span<const std::uint32_t> statuses, std::span<const std::uint8_t> rgb,
+                                     std::vector<std::span<const std::uint8_t>>& frames) noexcept;
 
 /// The three stages' pipelines and the cleanup's tables, made once a device (make_frame_stages).
 template <RecordingDevice Device>

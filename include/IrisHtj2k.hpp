@@ -1,20 +1,22 @@
 /**
  * @file IrisHtj2k.hpp
- * @brief Iris-HTJ2K's interface: the HTJ2K codec's CPU kernels, in Highway through Iris::SIMD.
+ * @brief Iris-HTJ2K's interface: the HTJ2K codec on the CPU, its kernels in Highway.
  *
- * RTM Transform_01, Transform_02
+ * RTM Transform_01, Transform_02, Codestream_01, FrameDecode_01
  *
  * The reversible stages of a JPEG 2000 Part 1 and Part 15 (HTJ2K) codestream: the 5/3 wavelet
  * (ITU-T T.800 Annex F) and the reversible colour transform with its DC level shift (Annex G).
  * Every result is exact: integer arithmetic alone, with floor division done by an arithmetic
  * right shift, as T.800 specifies, so a forward transform followed by its inverse returns the
- * samples it was given. The implementation is src/IrisHtj2kTransforms.cpp, the one file that
- * includes Google Highway; this header includes only the standard library and Iris-Headers.
+ * samples it was given. Then a whole frame: read_frame_info and decode_frame (Iris::Htj2k). The
+ * sources that include Google Highway are src/IrisHtj2kTransforms.cpp and src/IrisHtj2kBlock.cpp; this
+ * header includes only the standard library and Iris-Headers.
  *
- * Moved 2026-12-12 (KernelsMoved_1.2) from Iris-Headers, where they were written as
+ * The transforms were moved 2026-12-12 (KernelsMoved_1.2) from Iris-Headers, where they were written as
  * priv/IrisSIMDHtj2k.hpp, src/IrisSIMDHtj2k.cpp and tests/simd_htj2k_test.cpp (merged in its commit
- * ce9b5ee73adc8260567c3ac2e5808fb80accf4ab, whose history records their red and green runs), unchanged
- * apart from their names, these banners and their requirement IDs (Simd_01 and Simd_02 there).
+ * ce9b5ee73adc8260567c3ac2e5808fb80accf4ab, whose history records their red and green runs), with their
+ * names, these banners and their requirement IDs (Simd_01 and Simd_02 there) changed, and dispatched at run
+ * time since DynamicDispatch_1.4.
  *
  * Copyright (c) 2026 Aptix Bio. Licensed under the MIT license.
  */

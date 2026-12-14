@@ -14,7 +14,8 @@
  * attainable target and chosen at run time: a lane a quad, a quad row a vector of quads at a time, each lane's
  * bits gathered from the destuffed MagSgn bitstream at its absolute bit position, and the row's top and bottom
  * samples stored interleaved. A block whose samples may hold more than VECTOR_COUNT_MAX MagSgn bits, past what a
- * lane's 32-bit gather reaches, takes the same steps a quad at a time in 64-bit words.
+ * lane's 32-bit gather reaches, is refused by name: 8-bit frames never hold one (decided 2026-12-14 by the
+ * maintainer, one path for step 2).
  *
  * The method, its bit readers, its scratch layout and its tables follow OpenJPH's scalar decoder
  * (https://github.com/aous72/OpenJPH, src/core/coding/ojph_block_decoder32.cpp and ojph_block_common.cpp at
@@ -304,7 +305,7 @@ void destuff (const std::uint8_t* from, std::uint32_t count, MagSgn& to) noexcep
     std::uint64_t held = 0;      // bits not yet stored, the next at bit `held_bits`
     std::uint32_t held_bits = 0;
     bool after_ff = false;
-    const auto put = [&](std::uint64_t value, std::uint32_t bits) noexcept {   // bits <= 57 - held_bits after a store
+    const auto put = [&held, &held_bits, &out](std::uint64_t value, std::uint32_t bits) noexcept {   // bits <= 57 - held_bits after a store
         held |= value << held_bits;
         held_bits += bits;
         while (held_bits >= 8) { *out++ = static_cast<std::uint8_t>(held); held >>= 8; held_bits -= 8; }
@@ -328,11 +329,6 @@ void destuff (const std::uint8_t* from, std::uint32_t count, MagSgn& to) noexcep
         after_ff = byte == 0xFF;
     }
     for (int pad = 0; pad < 24; ++pad) put(0xFF, 8);   // 1s past the end, enough for any read's 8 bytes
-}
-/// At least 57 bits of `stream` from bit `position`, the first at bit 0.
-inline std::uint64_t window (const MagSgn& stream, std::uint32_t position) noexcept
-{
-    return load_le64(stream.bytes.data() + (position >> 3)) >> (position & 7);
 }
 
 /// The VLC bitstream (T.814 7.3.4): backward from byte Lcup - 2, least significant bit first; a byte whose 7 low
@@ -464,6 +460,9 @@ Result decode_cleanup (std::span<const std::uint8_t> segment, std::uint32_t miss
         return refuse("Scup " + std::to_string(scup) + " in a cleanup segment of " + std::to_string(lcup) + " bytes");
     const Tables& table = tables();
     const std::uint32_t u_limit = missing_msbs + 2;           // U_q above this is a corrupt segment
+    if (u_limit > VECTOR_COUNT_MAX)
+        return refuse(std::to_string(missing_msbs) + " missing bit-planes: a sample may hold " + std::to_string(u_limit) +
+                      " MagSgn bits, past the " + std::to_string(VECTOR_COUNT_MAX) + " a lane gathers");
     const std::uint32_t below = kmax - 1 - missing_msbs;      // the cleanup's bit-plane above the samples' bit 0
 
     // 2. Step 1: the MEL and VLC bitstreams to each quad's VLC entry and u (T.814 7.3.4 to 7.3.6).
@@ -562,97 +561,37 @@ Result decode_cleanup (std::span<const std::uint8_t> segment, std::uint32_t miss
     // A valid stream reads at most a little of the 1s past its end; a corrupt one is stopped before its reads leave
     // the padding (each read takes 8 bytes from bit `position`).
     const std::uint32_t position_limit = 8 * (lcup - scup + 16);
-    if (u_limit <= VECTOR_COUNT_MAX) {   // the kernel, a quad row at a time
-        constexpr std::size_t QUADS = BLOCK_SIDE_MAX / 2 + 2 * MAGSGN_LANES_MAX;
-        struct RowScratch {
-            std::array<std::array<std::uint32_t, QUADS + 2>, 4> v;   // two rows' bottom-left and bottom-right v, from index -1
-            std::array<std::uint32_t, QUADS> entries, u_q, starts;
-            std::array<std::int32_t, 2 * QUADS> top, bottom;
-        };
-        thread_local RowScratch thread_rows;
-        RowScratch& rows = thread_rows;
-        const std::uint32_t quads = (width + 1) / 2;
-        for (auto& v : rows.v) {   // the entries before the first quad and past the last read as 0
-            v[0] = 0;
-            std::fill_n(v.begin() + quads + 1, 2 * MAGSGN_LANES_MAX, 0u);
-        }
-        std::size_t current = 0;
-        for (std::uint32_t y = 0; y < height; y += 2) {
-            const bool second_row = y + 1 < height;
-            const std::size_t above = current ^ 1;
-            const RowJob job {.quads = scratch.data() + (y >> 1) * pitch, .count = quads, .width = width, .first_row = y == 0,
-                              .second_row = second_row, .u_limit = u_limit, .below = below, .position = position,
-                              .position_limit = position_limit, .magsgn = magsgn.bytes.data(),
-                              .above_left = rows.v[2 * above].data() + 1, .above_right = rows.v[2 * above + 1].data() + 1,
-                              .left_v = rows.v[2 * current].data() + 1, .right_v = rows.v[2 * current + 1].data() + 1,
-                              .entries = rows.entries.data(), .u_q = rows.u_q.data(), .starts = rows.starts.data(),
-                              .top = rows.top.data(), .bottom = rows.bottom.data()};
-            position = HWY_DYNAMIC_DISPATCH(magsgn_row)(job);
-            if (position == ROW_REFUSED) return refuse("a U_q above the " + std::to_string(u_limit) + " its missing bit-planes allow");
-            if (position == ROW_OVERRUN) return refuse("a MagSgn bitstream of " + std::to_string(lcup - scup) + " bytes read past its end");
-            std::memcpy(out + std::size_t{y} * stride, rows.top.data(), width * sizeof(std::int32_t));
-            if (second_row) std::memcpy(out + (std::size_t{y} + 1) * stride, rows.bottom.data(), width * sizeof(std::int32_t));
-            current ^= 1;
-        }
-        return Result::success();
+    // The kernel, a quad row at a time.
+    constexpr std::size_t QUADS = BLOCK_SIDE_MAX / 2 + 2 * MAGSGN_LANES_MAX;
+    struct RowScratch {
+        std::array<std::array<std::uint32_t, QUADS + 2>, 4> v;   // two rows' bottom-left and bottom-right v, from index -1
+        std::array<std::uint32_t, QUADS> entries, u_q, starts;
+        std::array<std::int32_t, 2 * QUADS> top, bottom;
+    };
+    thread_local RowScratch thread_rows;
+    RowScratch& rows = thread_rows;
+    const std::uint32_t quads = (width + 1) / 2;
+    for (auto& v : rows.v) {   // the entries before the first quad and past the last read as 0
+        v[0] = 0;
+        std::fill_n(v.begin() + quads + 1, 2 * MAGSGN_LANES_MAX, 0u);
     }
-    // A block whose samples may hold more bits than a lane gathers: a quad at a time, each sample's bits read in a
-    // 64-bit word at its absolute position.
-    std::array<std::uint32_t, BLOCK_SIDE_MAX / 2 + 4> emax {};
-    // Sample n of a quad: its U_q - e_k bits (none where it is not significant), the first its sign; e_1 its
-    // implicit top bit; v_n = 2 (mu - 1) + 1, kept for kappa; written as the reversible path reconstructs it.
-    const auto sample = [&magsgn, below](std::uint32_t entry, std::uint32_t n, std::uint32_t u_q, std::uint32_t at,
-                                         std::uint32_t& v_n) noexcept {
-        const std::uint32_t significant = (entry >> (4 + n)) & 1, mask = 0u - significant;
-        const std::uint32_t count = (u_q - ((entry >> (12 + n)) & 1)) & mask;
-        const std::uint64_t bits = window(magsgn, at);
-        v_n = (static_cast<std::uint32_t>(bits & ((std::uint64_t{1} << count) - 1)) | (((entry >> (8 + n)) & 1) << count) | 1) & mask;
-        const auto magnitude = static_cast<std::int32_t>(((std::uint64_t{v_n} + 2) << below) >> 1);
-        const auto negative = static_cast<std::int32_t>(0u - (static_cast<std::uint32_t>(bits) & 1));
-        return ((magnitude ^ negative) - negative) & static_cast<std::int32_t>(mask);
-    };
-    const auto count_of = [](std::uint32_t entry, std::uint32_t n, std::uint32_t u_q) noexcept {
-        return (u_q - ((entry >> (12 + n)) & 1)) & (0u - ((entry >> (4 + n)) & 1));
-    };
+    std::size_t current = 0;
     for (std::uint32_t y = 0; y < height; y += 2) {
-        const std::uint16_t* quad = scratch.data() + (y >> 1) * pitch;
-        std::int32_t* row = out + std::size_t{y} * stride;
-        const bool has_second_row = y + 1 < height;
-        std::uint32_t previous = 0;   // v_n of the last quad's bottom-right sample
-        std::uint32_t q = 0;
-        for (std::uint32_t x = 0; x < width; x += 2, quad += 2, ++q) {
-            const std::uint32_t decoded = quad[0];
-            std::uint32_t u_q = quad[1];
-            // Only the samples inside the block are read: a valid segment marks none outside it significant, and
-            // one that does is read no further than its block, as the GPU stage reads it.
-            const std::uint32_t outside = (x + 1 < width ? 0u : 0xC0u) | (has_second_row ? 0u : 0xA0u);
-            const std::uint32_t entry = decoded & ~outside;
-            if (y > 0) {
-                const std::uint32_t rho = decoded & 0xF0;
-                const bool gamma = (rho & (rho - 0x10)) != 0;   // two or more significant samples
-                const auto emax_less_1 = static_cast<std::uint32_t>(std::bit_width(emax[q] | emax[q + 1] | 2u)) - 1;   // 1 at least
-                u_q += gamma ? emax_less_1 : 1;
-            }
-            if (u_q > u_limit)
-                return refuse("U_q " + std::to_string(u_q) + " above the " + std::to_string(u_limit) + " its missing bit-planes allow");
-            const std::uint32_t at1 = position + count_of(entry, 0, u_q), at2 = at1 + count_of(entry, 1, u_q), at3 = at2 + count_of(entry, 2, u_q);
-            position = at3 + count_of(entry, 3, u_q);
-            if (position > position_limit)
-                return refuse("a MagSgn bitstream of " + std::to_string(lcup - scup) + " bytes read to bit " + std::to_string(position));
-            std::uint32_t v_top_left, v_bottom_left, v_top_right, v_bottom_right;
-            row[x] = sample(entry, 0, u_q, at1 - count_of(entry, 0, u_q), v_top_left);
-            const std::int32_t bottom_left = sample(entry, 1, u_q, at1, v_bottom_left);
-            if (has_second_row) row[x + stride] = bottom_left;
-            emax[q] = previous | v_bottom_left;
-            const std::int32_t top_right = sample(entry, 2, u_q, at2, v_top_right);
-            const std::int32_t bottom_right = sample(entry, 3, u_q, at3, v_bottom_right);
-            previous = v_bottom_right;
-            if (x + 1 < width) {
-                row[x + 1] = top_right;
-                if (has_second_row) row[x + 1 + stride] = bottom_right;
-            }
-        }
-        emax[q] = previous;
+        const bool second_row = y + 1 < height;
+        const std::size_t above = current ^ 1;
+        const RowJob job {.quads = scratch.data() + (y >> 1) * pitch, .count = quads, .width = width, .first_row = y == 0,
+                          .second_row = second_row, .u_limit = u_limit, .below = below, .position = position,
+                          .position_limit = position_limit, .magsgn = magsgn.bytes.data(),
+                          .above_left = rows.v[2 * above].data() + 1, .above_right = rows.v[2 * above + 1].data() + 1,
+                          .left_v = rows.v[2 * current].data() + 1, .right_v = rows.v[2 * current + 1].data() + 1,
+                          .entries = rows.entries.data(), .u_q = rows.u_q.data(), .starts = rows.starts.data(),
+                          .top = rows.top.data(), .bottom = rows.bottom.data()};
+        position = HWY_DYNAMIC_DISPATCH(magsgn_row)(job);
+        if (position == ROW_REFUSED) return refuse("a U_q above the " + std::to_string(u_limit) + " its missing bit-planes allow");
+        if (position == ROW_OVERRUN) return refuse("a MagSgn bitstream of " + std::to_string(lcup - scup) + " bytes read past its end");
+        std::memcpy(out + std::size_t{y} * stride, rows.top.data(), width * sizeof(std::int32_t));
+        if (second_row) std::memcpy(out + (std::size_t{y} + 1) * stride, rows.bottom.data(), width * sizeof(std::int32_t));
+        current ^= 1;
     }
     return Result::success();
 }

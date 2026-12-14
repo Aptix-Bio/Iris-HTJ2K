@@ -19,7 +19,11 @@ set(IRIS_HTJ2K_DEP_CATCH2_SHA256 "be23a52b85cf04cd9587612147a10b023d59ed9757fa18
 
 # The GPU stages' (IRIS_HTJ2K_GPU; RTM Device_01).
 # Slang's compiler, slangc (Apache-2.0 with LLVM exception), the host tool that compiles the stages'
-# shaders to SPIR-V at build time: the release the Vulkan SDK 1.4.328.0 ships, found as an installed
-# program (that SDK, or a package of the same release), and refused at any other version, since another
-# release may emit other SPIR-V.
+# shaders to SPIR-V at build time: the release the Vulkan SDK 1.4.328.0 ships, refused at any other version,
+# since another release may emit other SPIR-V. Found in dependencies/ where cmake/fetch_slang.cmake put it (the CI
+# cells), else as an installed program (that SDK, or a package of the same release). Each archive's SHA-256 is the
+# digest GitHub gives for the release's asset (read 2026-12-14).
 set(IRIS_HTJ2K_DEP_SLANG "2025.17.2")
+set(IRIS_HTJ2K_DEP_SLANG_LINUX_X64_SHA256   "663cf5ea54da685b5b31e8fd2d2904e55936174b2901055e33fffbe249dd9ce3")
+set(IRIS_HTJ2K_DEP_SLANG_MACOS_ARM64_SHA256 "0d16bafa512ff707805330f80d3ad8a008cfa977b819c6ee4bfea56eb3dbf873")
+set(IRIS_HTJ2K_DEP_SLANG_WINDOWS_X64_SHA256 "08faa31d1efa6ce69f9ec3bccd6ea5419cb2729a11df4e9e109a3932ab1d0940")
