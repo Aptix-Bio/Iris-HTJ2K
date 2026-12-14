@@ -60,6 +60,9 @@ add_library(Iris::Htj2k ALIAS IrisHtj2k)
 target_include_directories(IrisHtj2k PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+# src/ too: each dynamically dispatched source names itself to Highway's foreach_target.h (HWY_TARGET_INCLUDE), which
+# includes it again by that name; GCC and Clang search the include path for it, as MSVC need not.
+target_include_directories(IrisHtj2k PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(IrisHtj2k PUBLIC Iris::IrisHeaders PRIVATE hwy::hwy)
 target_compile_options(IrisHtj2k PRIVATE ${IRIS_HTJ2K_WARNINGS})
 set_target_properties(IrisHtj2k PROPERTIES EXPORT_NAME Htj2k)
