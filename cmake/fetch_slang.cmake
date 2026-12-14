@@ -1,7 +1,7 @@
 # RTM Build_01 (development/PIPELINE.md, rule 6): Slang's compiler at the pinned release, fetched into
 # dependencies/slang-<release>, where CMakeLists.txt finds it first, its archive checked against the SHA-256 in
 # cmake/dependencies.cmake. Run as `cmake -P cmake/fetch_slang.cmake`; a second run finds it there and does nothing.
-# Linux x64, macOS arm64 and Windows x64, the CI cells' platforms.
+# Linux x64 and arm64, macOS arm64 and Windows x64, the CI cells' platforms.
 include(${CMAKE_CURRENT_LIST_DIR}/dependencies.cmake)
 cmake_host_system_information(RESULT processor QUERY OS_PLATFORM)
 if(CMAKE_HOST_WIN32)
@@ -13,6 +13,9 @@ elseif(CMAKE_HOST_APPLE AND processor MATCHES "arm64|aarch64")
 elseif(CMAKE_HOST_UNIX AND NOT CMAKE_HOST_APPLE AND processor MATCHES "x86_64|AMD64")
     set(platform linux-x86_64)
     set(sha256 ${IRIS_HTJ2K_DEP_SLANG_LINUX_X64_SHA256})
+elseif(CMAKE_HOST_UNIX AND NOT CMAKE_HOST_APPLE AND processor MATCHES "aarch64|arm64")
+    set(platform linux-aarch64)
+    set(sha256 ${IRIS_HTJ2K_DEP_SLANG_LINUX_ARM64_SHA256})
 else()
     message(FATAL_ERROR "No pinned slangc ${IRIS_HTJ2K_DEP_SLANG} for this host (${CMAKE_HOST_SYSTEM_NAME}, ${processor})")
 endif()

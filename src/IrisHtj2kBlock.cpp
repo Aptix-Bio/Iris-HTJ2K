@@ -83,6 +83,29 @@ namespace Detail {
 namespace HWY_NAMESPACE {
 namespace hn = hwy::HWY_NAMESPACE;
 
+/// Sample n of every quad in the vector (0 top-left, 1 bottom-left, 2 top-right, 3 bottom-right): its value as the
+/// reversible path reconstructs it, its v_n into `v_n`, and `at` moved past its bits. A function of its own, called
+/// once a sample, since a vector of a scalable target (SVE) can be no array's element.
+template <class D>
+HWY_INLINE hn::Vec<D> magsgn_sample (D d, hn::Vec<D> entry, hn::Vec<D> u, int n, const std::uint32_t* words, std::uint32_t below,
+                                     hn::Vec<D>& at, hn::Vec<D>& v_n)
+{
+    const hn::RebindToSigned<D> di;
+    const auto zero = hn::Zero(d), one = hn::Set(d, 1u);
+    const auto mask = hn::Sub(zero, hn::And(hn::ShiftRightSame(entry, 4 + n), one));
+    const auto count = hn::And(hn::Sub(u, hn::And(hn::ShiftRightSame(entry, 12 + n), one)), mask);
+    const auto word = hn::GatherOffset(d, words, hn::BitCast(di, hn::ShiftRight<3>(at)));
+    const auto bits = hn::Shr(word, hn::And(at, hn::Set(d, 7u)));
+    const auto low = hn::And(bits, hn::Sub(hn::Shl(one, count), one));
+    const auto e_1 = hn::And(hn::ShiftRightSame(entry, 8 + n), one);
+    v_n = hn::And(hn::Or(hn::Or(low, hn::Shl(e_1, count)), one), mask);
+    const auto plus_2 = hn::Add(v_n, hn::Set(d, 2u));
+    const auto magnitude = below == 0 ? hn::ShiftRight<1>(plus_2) : hn::ShiftLeftSame(plus_2, static_cast<int>(below - 1));
+    const auto negative = hn::Sub(zero, hn::And(bits, one));
+    at = hn::Add(at, count);
+    return hn::And(hn::Sub(hn::Xor(magnitude, negative), negative), mask);
+}
+
 /// Step 2 of one quad row (T.814 7.3.7 and 7.3.8), a lane a quad: U_q from each quad's u and the exponent
 /// predictor over the row above, each quad's first bit from a running sum of their bit counts, then, sample by
 /// sample, each lane's bits gathered at its position. Returns the row's end bit, ROW_REFUSED or ROW_OVERRUN.
@@ -140,25 +163,15 @@ std::uint32_t magsgn_row (const RowJob& job)   // not noexcept: HWY_EXPORT's tab
         const auto entry = hn::LoadU(d, job.entries + q);
         const auto u = hn::LoadU(d, job.u_q + q);
         auto at = hn::LoadU(d, job.starts + q);
-        hn::Vec<decltype(d)> value[4], v_n[4];
-        for (int n = 0; n < 4; ++n) {
-            const auto mask = hn::Sub(zero, hn::And(hn::ShiftRightSame(entry, 4 + n), one));
-            const auto count = hn::And(hn::Sub(u, hn::And(hn::ShiftRightSame(entry, 12 + n), one)), mask);
-            const auto word = hn::GatherOffset(d, words, hn::BitCast(di, hn::ShiftRight<3>(at)));
-            const auto bits = hn::Shr(word, hn::And(at, hn::Set(d, 7u)));
-            const auto low = hn::And(bits, hn::Sub(hn::Shl(one, count), one));
-            const auto e_1 = hn::And(hn::ShiftRightSame(entry, 8 + n), one);
-            v_n[n] = hn::And(hn::Or(hn::Or(low, hn::Shl(e_1, count)), one), mask);
-            const auto plus_2 = hn::Add(v_n[n], hn::Set(d, 2u));
-            const auto magnitude = job.below == 0 ? hn::ShiftRight<1>(plus_2) : hn::ShiftLeftSame(plus_2, static_cast<int>(job.below - 1));
-            const auto negative = hn::Sub(zero, hn::And(bits, one));
-            value[n] = hn::And(hn::Sub(hn::Xor(magnitude, negative), negative), mask);
-            at = hn::Add(at, count);
-        }
-        hn::StoreInterleaved2(hn::BitCast(di, value[0]), hn::BitCast(di, value[2]), di, job.top + 2 * std::size_t{q});
-        hn::StoreInterleaved2(hn::BitCast(di, value[1]), hn::BitCast(di, value[3]), di, job.bottom + 2 * std::size_t{q});
-        hn::StoreU(v_n[1], d, job.left_v + q);
-        hn::StoreU(v_n[3], d, job.right_v + q);
+        auto v_top_left = zero, v_bottom_left = zero, v_top_right = zero, v_bottom_right = zero;
+        const auto top_left = magsgn_sample(d, entry, u, 0, words, job.below, at, v_top_left);
+        const auto bottom_left = magsgn_sample(d, entry, u, 1, words, job.below, at, v_bottom_left);
+        const auto top_right = magsgn_sample(d, entry, u, 2, words, job.below, at, v_top_right);
+        const auto bottom_right = magsgn_sample(d, entry, u, 3, words, job.below, at, v_bottom_right);
+        hn::StoreInterleaved2(hn::BitCast(di, top_left), hn::BitCast(di, top_right), di, job.top + 2 * std::size_t{q});
+        hn::StoreInterleaved2(hn::BitCast(di, bottom_left), hn::BitCast(di, bottom_right), di, job.bottom + 2 * std::size_t{q});
+        hn::StoreU(v_bottom_left, d, job.left_v + q);
+        hn::StoreU(v_bottom_right, d, job.right_v + q);
     }
     return position;
 }
@@ -573,7 +586,7 @@ Result decode_cleanup (std::span<const std::uint8_t> segment, std::uint32_t miss
     const std::uint32_t quads = (width + 1) / 2;
     for (auto& v : rows.v) {   // the entries before the first quad and past the last read as 0
         v[0] = 0;
-        std::fill_n(v.begin() + quads + 1, 2 * MAGSGN_LANES_MAX, 0u);
+        std::fill_n(v.begin() + static_cast<std::ptrdiff_t>(quads) + 1, 2 * MAGSGN_LANES_MAX, 0u);
     }
     std::size_t current = 0;
     for (std::uint32_t y = 0; y < height; y += 2) {

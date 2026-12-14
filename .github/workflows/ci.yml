@@ -50,6 +50,8 @@ jobs:
         include:
           - { os: blacksmith-2vcpu-ubuntu-2404, compiler: clang, configure: "-G Ninja -DCMAKE_CXX_COMPILER=clang++" }
           - { os: blacksmith-2vcpu-ubuntu-2404, compiler: gcc, configure: "-G Ninja -DCMAKE_CXX_COMPILER=g++" }
+          # Linux arm64: Highway compiles its scalable (SVE) targets there, whose vectors no array or class may hold.
+          - { os: blacksmith-4vcpu-ubuntu-2404-arm, compiler: clang, configure: "-G Ninja -DCMAKE_CXX_COMPILER=clang++" }
           - { os: blacksmith-6vcpu-macos-15, compiler: clang, configure: "-G Ninja -DCMAKE_CXX_COMPILER=clang++" }
           # The default Visual Studio generator, with its ClangCL toolset and with MSVC's cl, the two
           # Windows compilers users build open-source consumers with.
@@ -83,3 +85,32 @@ jobs:
         run: cmake --build build --config Release
       - name: Run every test
         run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+
+  # RTM Build_03: the library compiled for wasm32, as Iris-Slide's JavaScript module compiles it through its port, where
+  # size_t is 32 bits and every warning is an error. Compiled only: the tests run on the five cells above.
+  wasm:
+    name: Compiles for wasm32 (Emscripten)
+    needs: workflow-rules
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Refresh the package index
+        run: sudo apt-get update
+      - name: Install Ninja
+        run: sudo apt-get install --yes --no-install-recommends ninja-build
+      - name: Fetch slangc
+        run: cmake -P cmake/fetch_slang.cmake
+      - name: Fetch the Emscripten SDK
+        run: cmake -P cmake/fetch_emsdk.cmake
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=dependencies/emsdk/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake -DCMAKE_BUILD_TYPE=Release -DIRIS_HTJ2K_GPU=ON -DIRIS_HTJ2K_BUILD_TESTS=OFF -DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER
+      - name: Build
+        run: cmake --build build

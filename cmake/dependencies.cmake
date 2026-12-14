@@ -25,5 +25,12 @@ set(IRIS_HTJ2K_DEP_CATCH2_SHA256 "be23a52b85cf04cd9587612147a10b023d59ed9757fa18
 # digest GitHub gives for the release's asset (read 2026-12-14).
 set(IRIS_HTJ2K_DEP_SLANG "2025.17.2")
 set(IRIS_HTJ2K_DEP_SLANG_LINUX_X64_SHA256   "663cf5ea54da685b5b31e8fd2d2904e55936174b2901055e33fffbe249dd9ce3")
+set(IRIS_HTJ2K_DEP_SLANG_LINUX_ARM64_SHA256 "505cf966cc6d3f8735f7c0cd002bec0b379eddd7f169e2a87a489bc8bd962c19")
 set(IRIS_HTJ2K_DEP_SLANG_MACOS_ARM64_SHA256 "0d16bafa512ff707805330f80d3ad8a008cfa977b819c6ee4bfea56eb3dbf873")
 set(IRIS_HTJ2K_DEP_SLANG_WINDOWS_X64_SHA256 "08faa31d1efa6ce69f9ec3bccd6ea5419cb2729a11df4e9e109a3932ab1d0940")
+
+# The Emscripten SDK (MIT; emscripten itself MIT and University of Illinois/NCSA), a host toolchain for the CI cell
+# that compiles the library for wasm32, as Iris-Slide's JavaScript module builds it: the release Iris-Slide pins
+# (6.0.13), checked to be its tag's commit, fetched into dependencies/ by cmake/fetch_emsdk.cmake.
+set(IRIS_HTJ2K_DEP_EMSDK        "6.0.13")
+set(IRIS_HTJ2K_DEP_EMSDK_COMMIT "35659964bc2762fffec0d257997fb61475f765b7")

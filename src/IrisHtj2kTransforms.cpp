@@ -323,7 +323,8 @@ void forward_53 (const WaveletPlane& plane, std::uint32_t levels, std::int32_t* 
 {
     for (std::uint32_t level = 1; level <= levels; ++level) {
         const Span across = level_span(plane.x0, plane.width, level), down = level_span(plane.y0, plane.height, level);
-        const std::size_t width = across.end - across.first, height = down.end - down.first;
+        // A level's span lies within the plane, whose sides are 32-bit, so each fits a size_t on every target.
+        const auto width = static_cast<std::size_t>(across.end - across.first), height = static_cast<std::size_t>(down.end - down.first);
         if (width == 0 || height == 0) continue;
         forward_columns(plane.samples.data(), plane.width, width, height, (down.first & 1U) != 0, scratch);
         for (std::size_t y = 0; y < height; ++y)
@@ -335,7 +336,8 @@ void inverse_53 (const WaveletPlane& plane, std::uint32_t levels, std::int32_t* 
 {
     for (std::uint32_t level = levels; level >= 1; --level) {
         const Span across = level_span(plane.x0, plane.width, level), down = level_span(plane.y0, plane.height, level);
-        const std::size_t width = across.end - across.first, height = down.end - down.first;
+        // A level's span lies within the plane, whose sides are 32-bit, so each fits a size_t on every target.
+        const auto width = static_cast<std::size_t>(across.end - across.first), height = static_cast<std::size_t>(down.end - down.first);
         if (width == 0 || height == 0) continue;
         for (std::size_t y = 0; y < height; ++y)
             inverse_row(plane.samples.data() + y * plane.width, width, (across.first & 1U) != 0, scratch);
