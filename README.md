@@ -21,7 +21,7 @@ flowchart LR
     T1 --> DWT["inverse 5/3 wavelet"]
     DWT --> RCT["inverse colour transform<br/>level shift, pack"]
     RCT --> OUT["pixels"]
-    T1 -.->|"GPU"| GPU["IrisHtj2kDevice.hpp<br/>HT cleanup · inverse 5/3 · colour<br/>on the consumer's device"]
+    T1 -.->|"GPU"| GPU["priv/IrisHtj2kDevice.hpp<br/>HT cleanup · inverse 5/3 · colour<br/>on the consumer's device"]
 ```
 
 Every stage is built. The HT cleanup, the inverse wavelet and the colour transform also run on the GPU, on a

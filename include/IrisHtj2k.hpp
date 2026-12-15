@@ -14,9 +14,9 @@
  *
  * The transforms were moved 2026-12-12 (KernelsMoved_1.2) from Iris-Headers, where they were written as
  * priv/IrisSIMDHtj2k.hpp, src/IrisSIMDHtj2k.cpp and tests/simd_htj2k_test.cpp (merged in its commit
- * ce9b5ee73adc8260567c3ac2e5808fb80accf4ab, whose history records their red and green runs), with their
- * names, these banners and their requirement IDs (Simd_01 and Simd_02 there) changed, and dispatched at run
- * time since DynamicDispatch_1.4.
+ * ce9b5ee73adc8260567c3ac2e5808fb80accf4ab, whose history records their red and green runs). Their names, these
+ * banners and their requirement IDs (its rows Simd 01 and Simd 02) changed in the move; what the kernels have
+ * changed since is stated in src/IrisHtj2kTransforms.cpp.
  *
  * Copyright (c) 2026 Aptix Bio. Licensed under the MIT license.
  */
@@ -25,6 +25,8 @@
 
 #include <cstdint>
 #include <span>
+#include <string>
+#include <vector>
 
 #include <IrisTypes.hpp>
 
@@ -40,6 +42,47 @@ constexpr std::uint32_t COLOUR_CHANNELS_RGB  = 3;
 constexpr std::uint32_t COLOUR_CHANNELS_RGBA = 4;
 /// The alpha the inverse colour transform writes into an RGBA pixel.
 constexpr std::uint8_t  COLOUR_OPAQUE        = 255;
+
+/// A SIMD target the kernels were compiled for: its bit, as the build's SIMD backend numbers it, and its name (AVX2,
+/// SSE4, NEON, SVE, WASM, EMU128, ...).
+struct SimdTarget {
+    std::int64_t bit = 0;
+    std::string  name;
+};
+
+/**
+ * @brief Sets `targets` to each SIMD target the kernels were compiled for that this CPU runs, best first. RTM RoundTrip_01
+ *
+ * A test holds every kernel to its oracle on each of them, and a measurement reports which ran (FasterThanOpenJpeg_2.5).
+ * @return Success; SIMD_ALLOCATION_FAILED when the list cannot be held, `targets` then empty.
+ */
+[[nodiscard]] Result simd_targets (std::vector<SimdTarget>& targets) noexcept;
+
+/**
+ * @brief Makes every kernel dispatch to `target` from its next call, on every thread; 0 dispatches to the best runnable
+ * target again. For tests and per-target measurements: a decode running on another thread while the target changes may
+ * run either target. RTM RoundTrip_01
+ *
+ * @param target A bit simd_targets gives, or 0.
+ * @return Success; SIMD_INVALID_ARGUMENT naming the bit when it is neither 0 nor one simd_targets gives, every runnable
+ * target then dispatched to again.
+ */
+[[nodiscard]] Result choose_simd_target (std::int64_t target) noexcept;
+
+/**
+ * @brief One axis of a region at 2^shift times coarser sampling (T.800 B.5): the samples [first, end) become
+ * [ceil(first / 2^shift), ceil(end / 2^shift)). The wavelet's level k takes shift k - 1 (WaveletPlane), and
+ * resolution r of a tile-component decomposed L times takes L - r.
+ *
+ * @param first, end The region's first sample and the one past its last, end at least first and below 2^63.
+ * @param shift At most WAVELET_LEVELS_MAX.
+ */
+struct ResolutionRange { std::uint64_t first = 0, end = 0; };
+[[nodiscard]] constexpr ResolutionRange resolution_range (std::uint64_t first, std::uint64_t end, std::uint32_t shift) noexcept
+{
+    const std::uint64_t scale = std::uint64_t{1} << shift;
+    return {(first + scale - 1) / scale, (end + scale - 1) / scale};
+}
 
 /**
  * @brief One tile-component of samples, transformed in place.
@@ -133,11 +176,12 @@ struct FrameInfo {
  * @brief Reads a codestream's main header. RTM Codestream_01
  *
  * @param codestream The frame's codestream, from its SOC marker.
- * @param info Its size, components, depth and decomposition levels.
+ * @param info Its size, components, depth and decomposition levels. Since each resolution lies in one precinct
+ * of at most 2^15 samples a side, the width and height are each at most 32768.
  * @return Success; a failure with HeadersError::SIMD_INVALID_ARGUMENT naming the marker or field the header
- * breaks, or one decode_frame refuses before its data: more than one tile, quality layer or precinct a
- * resolution, a subsampled component, a code block that is not HT, the 9/7 wavelet, quantization, or COC, QCC,
- * RGN, POC or PPM.
+ * breaks and its value, or one decode_frame refuses before its data: more than one tile, quality layer or
+ * precinct a resolution, a subsampled component, a code block that is not HT, the 9/7 wavelet, quantization, or
+ * COC, QCC, RGN, POC or PPM.
  */
 [[nodiscard]] Result read_frame_info (std::span<const std::uint8_t> codestream, FrameInfo& info) noexcept;
 
@@ -150,11 +194,13 @@ struct FrameInfo {
  * thread keeps its working memory between frames.
  *
  * @param codestream The frame's codestream, from its SOC marker; zero bytes may follow its EOC.
- * @param pixels The frame's pixels, row after row, `channels` bytes a pixel: at least width x height x channels.
+ * @param pixels The frame's pixels, row after row, `channels` bytes a pixel: exactly width x height x channels
+ * bytes for the width and height its SIZ declares (read_frame_info). A span of any other size is refused, naming
+ * both sizes, before any working memory is sized from SIZ.
  * @param channels 3 (RGB) or 4 (RGBA, alpha written 255).
  * @return Success; a failure with HeadersError::SIMD_INVALID_ARGUMENT naming the marker, field or code block
- * the frame breaks or that lies outside the subset, or with SIMD_ALLOCATION_FAILED when working memory cannot
- * be had. On failure the pixels hold no defined values.
+ * the frame breaks or that lies outside the subset, or a pixel span of another size, or with
+ * SIMD_ALLOCATION_FAILED when working memory cannot be had. On failure the pixels hold no defined values.
  */
 [[nodiscard]] Result decode_frame (std::span<const std::uint8_t> codestream, std::span<std::uint8_t> pixels,
                                    std::uint32_t channels) noexcept;

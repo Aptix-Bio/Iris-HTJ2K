@@ -1,4 +1,4 @@
-# RTM Build_01 (development/PIPELINE.md, rule 6): Slang's compiler at the pinned release, fetched into
+# RTM Build_02 (development/PIPELINE.md, rules 6 and 10): Slang's compiler at the pinned release, fetched into
 # dependencies/slang-<release>, where CMakeLists.txt finds it first, its archive checked against the SHA-256 in
 # cmake/dependencies.cmake. Run as `cmake -P cmake/fetch_slang.cmake`; a second run finds it there and does nothing.
 # Linux x64 and arm64, macOS arm64 and Windows x64, the CI cells' platforms.

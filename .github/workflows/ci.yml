@@ -1,12 +1,13 @@
-# RTM Pipeline_01, Build_01 (development/PIPELINE.md, rules 1 to 7): every pull request that is not a
-# draft is checked and its tests run on every cell; nothing runs on a branch push, since runner minutes
-# are billed and a pull request is where a result is wanted.
+# RTM Pipeline_01, Pipeline_02, Build_01, Build_02, Build_03 (development/PIPELINE.md, rules 1 to 7 and 10): every pull request that
+# is not a draft is checked and its tests run on every cell; nothing runs on a branch push, since runner minutes are
+# billed and a pull request is where a result is wanted. The Linux cells run first, and macOS and Windows only once
+# they pass, since those minutes bill at a multiple of Linux's.
 #
 # Every job runs on a Blacksmith runner at the labels documented in
 # https://docs.blacksmith.sh/blacksmith-runners/overview (read 2026-11-24 for Iris-Headers' identical
-# rule): Linux on blacksmith-2vcpu-ubuntu-2404, Windows on blacksmith-2vcpu-windows-2025 (Visual Studio
-# Build Tools 2022 with the ClangCL toolset and MSVC's cl), macOS on blacksmith-6vcpu-macos-15.
-# cmake/check_runner_labels.cmake fails on any other label.
+# rule): Linux x64 on blacksmith-2vcpu-ubuntu-2404, Linux arm64 on blacksmith-4vcpu-ubuntu-2404-arm, Windows on
+# blacksmith-2vcpu-windows-2025 (Visual Studio Build Tools 2022 with the ClangCL toolset and MSVC's cl), macOS on
+# blacksmith-6vcpu-macos-15. cmake/check_runner_labels.cmake fails on any other label.
 name: ci
 
 on:
@@ -37,59 +38,50 @@ jobs:
       - name: The review bot's workflow keeps its safety properties
         run: cmake -P cmake/check_review_configuration.cmake
 
-  tests:
-    name: Tests (${{ matrix.os }}, ${{ matrix.compiler }})
+  # The Linux cells: x64 with Clang and with GCC, and arm64 with Clang, where Highway compiles its scalable (SVE)
+  # targets, whose vectors no array or class may hold. Each runs the GPU stages' shaders on Mesa's lavapipe (RTM
+  # Device_07); the macOS and Windows cells have no software Vulkan driver installed, and run the rest.
+  tests-linux:
+    name: Linux
     needs: workflow-rules
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: blacksmith-2vcpu-ubuntu-2404, compiler: clang, configure: "-G Ninja -DCMAKE_CXX_COMPILER=clang++" }
-          - { os: blacksmith-2vcpu-ubuntu-2404, compiler: gcc, configure: "-G Ninja -DCMAKE_CXX_COMPILER=g++" }
-          # Linux arm64: Highway compiles its scalable (SVE) targets there, whose vectors no array or class may hold.
-          - { os: blacksmith-4vcpu-ubuntu-2404-arm, compiler: clang, configure: "-G Ninja -DCMAKE_CXX_COMPILER=clang++" }
-          - { os: blacksmith-6vcpu-macos-15, compiler: clang, configure: "-G Ninja -DCMAKE_CXX_COMPILER=clang++" }
-          # The default Visual Studio generator, with its ClangCL toolset and with MSVC's cl, the two
-          # Windows compilers users build open-source consumers with.
-          - { os: blacksmith-2vcpu-windows-2025, compiler: clang-cl, configure: "-T ClangCL" }
-          - { os: blacksmith-2vcpu-windows-2025, compiler: cl, configure: "-A x64" }
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Refresh the package index (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update
-      - name: Install Ninja (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get install --yes --no-install-recommends ninja-build
-      # Slang's compiler at its pin, by SHA-256, so every cell builds the GPU stages and runs their tests, which
-      # record on a device that keeps what each stage asks of it and need no GPU (CONTRIBUTING.md rule 10).
-      - name: Fetch slangc
-        run: cmake -P cmake/fetch_slang.cmake
-      # Every dependency fetched at its pin (rule 6): no cell has them installed, and an image's package
-      # could differ from the pin.
-      - name: Configure
-        env:
-          CONFIGURE: ${{ matrix.configure }}
-        # shellcheck disable=SC2086  # CONFIGURE is a list of flags from the matrix
-        run: cmake -S . -B build $CONFIGURE -DCMAKE_BUILD_TYPE=Release -DIRIS_HTJ2K_GPU=ON -DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER
-      - name: Build
-        run: cmake --build build --config Release
-      - name: Run every test
-        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+    uses: ./.github/workflows/_tests.yml
+    with:
+      cells: >-
+        [
+          {"os": "blacksmith-2vcpu-ubuntu-2404", "compiler": "clang", "ccache": true, "vulkan": true,
+           "configure": "-G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DIRIS_HTJ2K_TEST_VULKAN=ON"},
+          {"os": "blacksmith-2vcpu-ubuntu-2404", "compiler": "gcc", "ccache": true, "vulkan": true,
+           "configure": "-G Ninja -DCMAKE_CXX_COMPILER=g++ -DCMAKE_C_COMPILER=gcc -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DIRIS_HTJ2K_TEST_VULKAN=ON"},
+          {"os": "blacksmith-4vcpu-ubuntu-2404-arm", "compiler": "clang", "ccache": true, "vulkan": true,
+           "configure": "-G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DIRIS_HTJ2K_TEST_VULKAN=ON"}
+        ]
 
-  # RTM Build_03: the library compiled for wasm32, as Iris-Slide's JavaScript module compiles it through its port, where
-  # size_t is 32 bits and every warning is an error. Compiled only: the tests run on the five cells above.
+  # macOS, and Windows with the default Visual Studio generator under its ClangCL toolset and under MSVC's cl, the two
+  # Windows compilers users build open-source consumers with. The Visual Studio generator takes no compiler launcher,
+  # so the Windows cells cache slangc alone.
+  tests-others:
+    name: macOS and Windows
+    needs: tests-linux
+    permissions:
+      contents: read
+    uses: ./.github/workflows/_tests.yml
+    with:
+      cells: >-
+        [
+          {"os": "blacksmith-6vcpu-macos-15", "compiler": "clang", "ccache": true,
+           "configure": "-G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"},
+          {"os": "blacksmith-2vcpu-windows-2025", "compiler": "clang-cl", "ccache": false, "configure": "-T ClangCL"},
+          {"os": "blacksmith-2vcpu-windows-2025", "compiler": "cl", "ccache": false, "configure": "-A x64"}
+        ]
+
+  # RTM Build_03: the library and its tests compiled for wasm32, as Iris-Slide's JavaScript module compiles the library
+  # through its port, where size_t is 32 bits and every warning is an error, and every test run under the SDK's Node,
+  # which Emscripten's toolchain names as the emulator ctest runs each test through. The SDK and slangc are cached by
+  # their pins; Emscripten's compiler is left out of ccache, whose support of it is unconfirmed.
   wasm:
-    name: Compiles for wasm32 (Emscripten)
+    name: wasm32 (Emscripten, the tests under Node)
     needs: workflow-rules
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 30
@@ -102,15 +94,41 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Restore slangc
+        id: slangc
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dependencies/slang-*
+          key: slangc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/dependencies.cmake', 'cmake/fetch_slang.cmake') }}
+      - name: Restore the Emscripten SDK
+        id: emsdk
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dependencies/emsdk
+          key: emsdk-${{ runner.os }}-${{ hashFiles('cmake/dependencies.cmake', 'cmake/fetch_emsdk.cmake') }}
       - name: Refresh the package index
         run: sudo apt-get update
       - name: Install Ninja
         run: sudo apt-get install --yes --no-install-recommends ninja-build
       - name: Fetch slangc
         run: cmake -P cmake/fetch_slang.cmake
+      - name: Save slangc
+        if: steps.slangc.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dependencies/slang-*
+          key: slangc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/dependencies.cmake', 'cmake/fetch_slang.cmake') }}
       - name: Fetch the Emscripten SDK
         run: cmake -P cmake/fetch_emsdk.cmake
+      - name: Save the Emscripten SDK
+        if: steps.emsdk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dependencies/emsdk
+          key: emsdk-${{ runner.os }}-${{ hashFiles('cmake/dependencies.cmake', 'cmake/fetch_emsdk.cmake') }}
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=dependencies/emsdk/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake -DCMAKE_BUILD_TYPE=Release -DIRIS_HTJ2K_GPU=ON -DIRIS_HTJ2K_BUILD_TESTS=OFF -DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER
+        run: cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=dependencies/emsdk/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake -DCMAKE_BUILD_TYPE=Release -DIRIS_HTJ2K_GPU=ON -DIRIS_HTJ2K_BUILD_TESTS=ON -DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER
       - name: Build
         run: cmake --build build
+      - name: Run every test under Node
+        run: ctest --test-dir build --output-on-failure --no-tests=error

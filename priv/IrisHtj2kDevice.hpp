@@ -4,7 +4,7 @@
  *
  * RTM Device_01, Device_02, Device_03, Device_04, Device_05, Device_06
  *
- * A GPU stage is its SPIR-V and a recording function, a lambda templated on the device type: it
+ * A GPU stage is its SPIR-V and a recording function, a function templated on the device type: it
  * names the buffers and the dispatches the stage needs through the device's operations, and holds
  * no queue, submission or memory policy, which are the device's; how many frames a batch holds and the
  * memory it may take are the caller's. A stage needs only the operations
@@ -19,7 +19,9 @@
  * times slower (measured 2026-12-12 on a discrete GPU without resizable BAR).
  *
  * No Vulkan header is included here, and the library holds no Vulkan code: the stages' SPIR-V is in
- * the generated headers included below (CONTRIBUTING.md rule 7).
+ * the generated headers included below. This header is the device layer's, in priv/ (CONTRIBUTING.md rule 15):
+ * the types and declarations a program writes come first, and the recording functions' bodies follow below a
+ * divider.
  *
  * Copyright (c) 2026 Aptix Bio. Licensed under the MIT license.
  */
@@ -28,7 +30,6 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -101,7 +102,7 @@ struct Dispatch {
  * Each operation is noexcept and returns an Iris::Result naming the offending value on failure.
  * - create_pipeline: a pipeline into the optional, a handle that holds its device and is released
  *   once the GPU has finished with it.
- * - buffer.bytes(), buffer.memory(): a buffer's size and where it lies.
+ * - buffer.bytes(): a buffer's size, which each stage checks against what it reads and writes.
  * - dispatch: one dispatch, recorded after what was recorded before it and seeing what that wrote,
  *   checked against its pipeline and the limits above.
  */
@@ -111,7 +112,6 @@ concept RecordingDevice = DeviceTypes<Device>
                 std::optional<typename Device::Pipeline>& made, const Dispatch<Device>& dispatch) {
     { device.create_pipeline(PipelineDesc{}, made) } noexcept -> std::same_as<Result>;
     { buffer.bytes() } noexcept -> std::same_as<std::uint32_t>;
-    { buffer.memory() } noexcept -> std::same_as<Memory>;
     { device.dispatch(dispatch) } noexcept -> std::same_as<Result>;
 };
 
@@ -169,14 +169,8 @@ static_assert(Shaders::INVERSE_COLOUR_PIXELS_AN_INVOCATION * SIMD::COLOUR_CHANNE
 }
 
 /// The inverse colour stage's pipeline, made once per device.
-inline constexpr auto make_inverse_colour =
-    []<RecordingDevice Device>(Device& device, std::optional<typename Device::Pipeline>& pipeline) noexcept -> Result {
-    return device.create_pipeline(PipelineDesc{.spirv               = Shaders::INVERSE_COLOUR,
-                                               .entry               = "main",
-                                               .buffers             = INVERSE_COLOUR_BUFFERS,
-                                               .push_constant_bytes = INVERSE_COLOUR_WORDS * WORD_BYTES},
-                                  pipeline);
-};
+template <RecordingDevice Device>
+[[nodiscard]] Result make_inverse_colour (Device& device, std::optional<typename Device::Pipeline>& pipeline) noexcept;
 
 /**
  * @brief Records the reversible colour transform's inverse with the inverse level shift
@@ -190,37 +184,8 @@ inline constexpr auto make_inverse_colour =
  * @return Success; a failure with HeadersError::SIMD_INVALID_ARGUMENT naming the value when a
  * buffer is too short or `pixels` is out of range, or the device's failure.
  */
-inline constexpr auto record_inverse_colour =
-    []<RecordingDevice Device>(Device& device, const typename Device::Pipeline& pipeline,
-                               const ColourBuffers<Device>& buffers) noexcept -> Result {
-    const std::uint32_t pixels = buffers.pixels;
-    if (pixels == 0 || pixels > INVERSE_COLOUR_PIXELS_MAX) {
-        return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT,
-                               "inverse colour of " + std::to_string(pixels) + " pixels, outside 1 to " +
-                               std::to_string(INVERSE_COLOUR_PIXELS_MAX));
-    }
-    // The samples each component reads: through the last pixel's, at its frame and offset.
-    std::uint64_t reach = pixels;
-    if (buffers.frame_samples != 0) {
-        const std::uint64_t last = pixels - 1, frame = last / buffers.frame_samples;
-        reach = frame * buffers.frame_stride + (last - frame * buffers.frame_samples) + 1;
-    }
-    const std::array<const typename Device::Buffer*, INVERSE_COLOUR_BUFFERS> bound{&buffers.y0, &buffers.y1, &buffers.y2, &buffers.rgb};
-    const std::array<std::uint64_t, INVERSE_COLOUR_BUFFERS> needed{reach * sizeof(std::int32_t), (reach + buffers.y1_offset) * sizeof(std::int32_t),
-                                                                   (reach + buffers.y2_offset) * sizeof(std::int32_t), inverse_colour_rgb_bytes(pixels)};
-    for (std::size_t at = 0; at < bound.size(); ++at) {
-        if (bound[at]->bytes() >= needed[at]) continue;
-        return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT,
-                               "inverse colour buffer " + std::to_string(at) + " of " + std::to_string(bound[at]->bytes()) +
-                               " bytes, below the " + std::to_string(needed[at]) + " that " + std::to_string(pixels) + " pixels need");
-    }
-    const std::uint32_t groups = (pixels + INVERSE_COLOUR_PIXELS_A_GROUP - 1) / INVERSE_COLOUR_PIXELS_A_GROUP;
-    const std::array<std::uint32_t, INVERSE_COLOUR_WORDS> constants{pixels, buffers.frame_samples, buffers.frame_stride, buffers.y1_offset, buffers.y2_offset};
-    return device.dispatch(Dispatch<Device>{.pipeline       = pipeline,
-                                            .groups         = {groups, 1, 1},
-                                            .push_constants = std::as_bytes(std::span(constants)),
-                                            .buffers        = bound});
-};
+template <RecordingDevice Device>
+[[nodiscard]] Result record_inverse_colour (Device& device, const typename Device::Pipeline& pipeline, const ColourBuffers<Device>& buffers) noexcept;
 
 // ---------------------------------------------------------------------------------------------------
 // The inverse wavelet stage (RTM Device_04): every plane of a batch, a level's pass at a time.
@@ -238,16 +203,12 @@ struct WaveletBuffers {
 };
 constexpr std::size_t INVERSE_53_BUFFERS = 2;
 constexpr std::size_t INVERSE_53_WORDS   = 6;   ///< the shader's Pass: plane samples, stride, width, height, odd, vertical
+/// Each level's two lifting passes: its rows, then its columns.
+constexpr std::uint32_t LIFTING_PASSES = 2;
 
 /// The inverse wavelet stage's pipeline, made once per device.
-inline constexpr auto make_inverse_53 =
-    []<RecordingDevice Device>(Device& device, std::optional<typename Device::Pipeline>& pipeline) noexcept -> Result {
-    return device.create_pipeline(PipelineDesc{.spirv               = Shaders::INVERSE_53,
-                                               .entry               = "main",
-                                               .buffers             = INVERSE_53_BUFFERS,
-                                               .push_constant_bytes = INVERSE_53_WORDS * WORD_BYTES},
-                                  pipeline);
-};
+template <RecordingDevice Device>
+[[nodiscard]] Result make_inverse_53 (Device& device, std::optional<typename Device::Pipeline>& pipeline) noexcept;
 
 /**
  * @brief Records the reversible 5/3 wavelet's inverse (T.800 F.3.8, 2D_SR) of every plane of a batch, the GPU form
@@ -261,44 +222,8 @@ inline constexpr auto make_inverse_53 =
  * @return Success; a failure with HeadersError::SIMD_INVALID_ARGUMENT naming the value when a buffer is too short or
  * a count is out of range, or the device's failure.
  */
-inline constexpr auto record_inverse_53 =
-    []<RecordingDevice Device>(Device& device, const typename Device::Pipeline& pipeline,
-                               const WaveletBuffers<Device>& buffers) noexcept -> Result {
-    const auto refuse = [](const std::string& why) {
-        return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT, "inverse wavelet: " + why);
-    };
-    const std::uint64_t plane_samples = std::uint64_t{buffers.width} * buffers.height;
-    if (buffers.plane_count == 0 || buffers.plane_count > WORKGROUPS_MAX)
-        return refuse(std::to_string(buffers.plane_count) + " planes, outside 1 to " + std::to_string(WORKGROUPS_MAX));
-    if (buffers.levels > SIMD::WAVELET_LEVELS_MAX) return refuse(std::to_string(buffers.levels) + " levels");
-    if (plane_samples == 0 || (plane_samples + Shaders::INVERSE_53_WORKGROUP - 1) / Shaders::INVERSE_53_WORKGROUP > WORKGROUPS_MAX)
-        return refuse("planes of " + std::to_string(buffers.width) + " x " + std::to_string(buffers.height) + " samples");
-    const std::uint64_t needed = plane_samples * buffers.plane_count * sizeof(std::int32_t);
-    if (buffers.planes.bytes() < needed || buffers.scratch.bytes() < needed)
-        return refuse("buffers of " + std::to_string(buffers.planes.bytes()) + " and " + std::to_string(buffers.scratch.bytes()) +
-                      " bytes, below the " + std::to_string(needed) + " the planes need");
-    for (std::uint32_t level = buffers.levels; level >= 1; --level) {
-        // Level k's region (T.800 B.5): ceil(origin / 2^(k-1)) to ceil((origin + size) / 2^(k-1)).
-        const std::uint64_t scale = std::uint64_t{1} << (level - 1);
-        const std::uint64_t first_x = (buffers.x0 + scale - 1) / scale, end_x = (std::uint64_t{buffers.x0} + buffers.width + scale - 1) / scale;
-        const std::uint64_t first_y = (buffers.y0 + scale - 1) / scale, end_y = (std::uint64_t{buffers.y0} + buffers.height + scale - 1) / scale;
-        const auto width = static_cast<std::uint32_t>(end_x - first_x), height = static_cast<std::uint32_t>(end_y - first_y);
-        if (width == 0 || height == 0) continue;
-        const std::uint32_t groups = (width * height + Shaders::INVERSE_53_WORKGROUP - 1) / Shaders::INVERSE_53_WORKGROUP;
-        for (std::uint32_t vertical = 0; vertical < 2; ++vertical) {   // the rows, then the columns (T.800 F.3.2)
-            const std::array<std::uint32_t, INVERSE_53_WORDS> pass{static_cast<std::uint32_t>(plane_samples), buffers.width, width, height,
-                                                                   static_cast<std::uint32_t>((vertical ? first_y : first_x) & 1), vertical};
-            const std::array<const typename Device::Buffer*, INVERSE_53_BUFFERS> bound{vertical ? &buffers.scratch : &buffers.planes,
-                                                                                     vertical ? &buffers.planes : &buffers.scratch};
-            const Result recorded = device.dispatch(Dispatch<Device>{.pipeline       = pipeline,
-                                                                     .groups         = {groups, buffers.plane_count, 1},
-                                                                     .push_constants = std::as_bytes(std::span(pass)),
-                                                                     .buffers        = bound});
-            if (recorded.failed()) return recorded;
-        }
-    }
-    return Result::success();
-};
+template <RecordingDevice Device>
+[[nodiscard]] Result record_inverse_53 (Device& device, const typename Device::Pipeline& pipeline, const WaveletBuffers<Device>& buffers) noexcept;
 
 // ---------------------------------------------------------------------------------------------------
 // The HT cleanup stage (RTM Device_03): every code block of a batch of frames, one invocation each.
@@ -310,38 +235,43 @@ inline constexpr auto record_inverse_53 =
 struct CleanupBlock {
     std::uint32_t offset       = 0;
     std::uint32_t length       = 0;
-    std::uint32_t size         = 0;   ///< width | height << 16
-    std::uint32_t bit_planes   = 0;   ///< missing MSBs | Kmax << 8
+    std::uint32_t size         = 0;   ///< width | height << Shaders::HT_CLEANUP_BLOCK_HEIGHT_SHIFT
+    std::uint32_t bit_planes   = 0;   ///< missing MSBs | Kmax << Shaders::HT_CLEANUP_BLOCK_KMAX_SHIFT
     std::uint32_t first_sample = 0;
     std::uint32_t stride       = 0;
     std::array<std::uint32_t, 2> reserved {};
 };
-static_assert(sizeof(CleanupBlock) == 8 * WORD_BYTES, "a block is the shader's BLOCK_WORDS words");
+static_assert(sizeof(CleanupBlock) == Shaders::HT_CLEANUP_BLOCK_WORDS * WORD_BYTES, "a block is the shader's BLOCK_WORDS words");
+static_assert(offsetof(CleanupBlock, offset) == Shaders::HT_CLEANUP_BLOCK_WORD_OFFSET * WORD_BYTES &&
+              offsetof(CleanupBlock, length) == Shaders::HT_CLEANUP_BLOCK_WORD_LENGTH * WORD_BYTES &&
+              offsetof(CleanupBlock, size) == Shaders::HT_CLEANUP_BLOCK_WORD_SIZE * WORD_BYTES &&
+              offsetof(CleanupBlock, bit_planes) == Shaders::HT_CLEANUP_BLOCK_WORD_PLANES * WORD_BYTES &&
+              offsetof(CleanupBlock, first_sample) == Shaders::HT_CLEANUP_BLOCK_WORD_FIRST * WORD_BYTES &&
+              offsetof(CleanupBlock, stride) == Shaders::HT_CLEANUP_BLOCK_WORD_STRIDE * WORD_BYTES,
+              "each field of a block at the word the shader reads it from (CMakeLists.txt, BLOCK_WORD_*)");
 
 /// What the shader writes for each block: decoded, or why not, as Detail::decode_cleanup would refuse it.
-enum class CleanupStatus : std::uint32_t { DECODED = 0, SEGMENT = 1, EXPONENT = 2, OVERRUN = 3, BLOCK = 4 };
+/// The values are the build's, which the shader writes (CMakeLists.txt, iris_htj2k_shader).
+enum class CleanupStatus : std::uint32_t {
+    DECODED  = Shaders::HT_CLEANUP_STATUS_DECODED,
+    SEGMENT  = Shaders::HT_CLEANUP_STATUS_SEGMENT,
+    EXPONENT = Shaders::HT_CLEANUP_STATUS_EXPONENT,
+    OVERRUN  = Shaders::HT_CLEANUP_STATUS_OVERRUN,
+    BLOCK    = Shaders::HT_CLEANUP_STATUS_BLOCK,
+};
 
-/// The CxtVLC and U-VLC tables the shader reads (T.814 Annex C, Table 3), the CPU decoder's own, as words:
-/// the first quad row's 1024 VLC entries, the other rows' 1024, then each U-VLC table's 320.
-[[nodiscard]] std::span<const std::uint32_t> ht_cleanup_tables () noexcept;
+/// Sets `tables` to the CxtVLC and U-VLC tables the shader reads (T.814 Annex C, Table 3), the CPU decoder's own, as
+/// words: the first quad row's 1024 VLC entries, the other rows' 1024, then each U-VLC table's 320. They live as long
+/// as the program. @return Success.
+[[nodiscard]] Result ht_cleanup_tables (std::span<const std::uint32_t>& tables) noexcept;
 
 /// A frame's size, origin and levels, as the stages after the cleanup need them.
 struct CleanupFrame {
     std::uint32_t width = 0, height = 0, x0 = 0, y0 = 0, levels = 0;
 };
 
-/**
- * @brief Appends a frame's code blocks (the subset decode_frame decodes) to `blocks`, for a codestream that lies
- * at byte `codestream_offset` of the codestream buffer and planes that start at sample `plane_offset` of the plane
- * buffer: its three components' planes one after another, `width` samples a row, in the wavelet's layout.
- * @return Success with `frame` filled; a failure as decode_frame's, with `blocks` unchanged.
- */
-[[nodiscard]] Result append_cleanup_blocks (std::span<const std::uint8_t> codestream, std::uint32_t codestream_offset,
-                                            std::uint32_t plane_offset, std::vector<CleanupBlock>& blocks,
-                                            CleanupFrame& frame) noexcept;
-
 /// The buffers of the HT cleanup stage: the codestreams (bytes, four a word), `block_count` CleanupBlock
-/// entries, the words of ht_cleanup_tables(), the planes (int32_t samples), and a CleanupStatus a block.
+/// entries, the words of ht_cleanup_tables, the planes (int32_t samples), and a CleanupStatus a block.
 template <DeviceTypes Device>
 struct CleanupBuffers {
     const typename Device::Buffer& codestream;
@@ -356,14 +286,8 @@ constexpr std::uint32_t HT_CLEANUP_BLOCKS_MAX = Shaders::HT_CLEANUP_WORKGROUP * 
 constexpr std::size_t   HT_CLEANUP_BUFFERS    = 5;
 
 /// The HT cleanup stage's pipeline, made once per device.
-inline constexpr auto make_ht_cleanup =
-    []<RecordingDevice Device>(Device& device, std::optional<typename Device::Pipeline>& pipeline) noexcept -> Result {
-    return device.create_pipeline(PipelineDesc{.spirv               = Shaders::HT_CLEANUP,
-                                               .entry               = "main",
-                                               .buffers             = HT_CLEANUP_BUFFERS,
-                                               .push_constant_bytes = WORD_BYTES},
-                                  pipeline);
-};
+template <RecordingDevice Device>
+[[nodiscard]] Result make_ht_cleanup (Device& device, std::optional<typename Device::Pipeline>& pipeline) noexcept;
 
 /**
  * @brief Records the HT cleanup pass (T.814 7.3) of `block_count` code blocks, the GPU form of the CPU block
@@ -371,36 +295,13 @@ inline constexpr auto make_ht_cleanup =
  *
  * @param device The device recording it. @param pipeline From make_ht_cleanup on `device`.
  * @param buffers Made by `device`. Every block's segment lies within `codestream` and its samples within `planes`,
- * as append_cleanup_blocks lays them out; `blocks` holds `block_count` blocks, `tables` the words of
- * ht_cleanup_tables(), `status` a word a block; `block_count` from 1 to HT_CLEANUP_BLOCKS_MAX.
+ * as take_frames lays them out; `blocks` holds `block_count` blocks, `tables` the words of
+ * ht_cleanup_tables, `status` a word a block; `block_count` from 1 to HT_CLEANUP_BLOCKS_MAX.
  * @return Success; a failure with HeadersError::SIMD_INVALID_ARGUMENT naming the value when a buffer is too short
  * or `block_count` is out of range, or the device's failure.
  */
-inline constexpr auto record_ht_cleanup =
-    []<RecordingDevice Device>(Device& device, const typename Device::Pipeline& pipeline,
-                               const CleanupBuffers<Device>& buffers) noexcept -> Result {
-    const std::uint32_t count = buffers.block_count;
-    if (count == 0 || count > HT_CLEANUP_BLOCKS_MAX) {
-        return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT,
-                               "HT cleanup of " + std::to_string(count) + " blocks, outside 1 to " + std::to_string(HT_CLEANUP_BLOCKS_MAX));
-    }
-    const std::array<const typename Device::Buffer*, HT_CLEANUP_BUFFERS> bound{&buffers.codestream, &buffers.blocks, &buffers.tables,
-                                                                             &buffers.planes, &buffers.status};
-    const std::array<std::uint64_t, HT_CLEANUP_BUFFERS> needed{WORD_BYTES, std::uint64_t{count} * sizeof(CleanupBlock),
-                                                               ht_cleanup_tables().size_bytes(), WORD_BYTES,
-                                                               std::uint64_t{count} * WORD_BYTES};
-    for (std::size_t at = 0; at < bound.size(); ++at) {
-        if (bound[at]->bytes() >= needed[at]) continue;
-        return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT,
-                               "HT cleanup buffer " + std::to_string(at) + " of " + std::to_string(bound[at]->bytes()) +
-                               " bytes, below the " + std::to_string(needed[at]) + " that " + std::to_string(count) + " blocks need");
-    }
-    const std::uint32_t groups = (count + Shaders::HT_CLEANUP_WORKGROUP - 1) / Shaders::HT_CLEANUP_WORKGROUP;
-    return device.dispatch(Dispatch<Device>{.pipeline       = pipeline,
-                                            .groups         = {groups, 1, 1},
-                                            .push_constants = std::as_bytes(std::span(&count, 1)),
-                                            .buffers        = bound});
-};
+template <RecordingDevice Device>
+[[nodiscard]] Result record_ht_cleanup (Device& device, const typename Device::Pipeline& pipeline, const CleanupBuffers<Device>& buffers) noexcept;
 
 // ---------------------------------------------------------------------------------------------------
 // A batch of frames through the three stages (RTM Device_06): the layout, the stages and the buffers, the recording
@@ -413,6 +314,8 @@ inline constexpr auto record_ht_cleanup =
 constexpr std::uint32_t CODESTREAM_PAD = WORD_BYTES;
 /// A frame's components, joined by the reversible colour transform: the subset the stages decode.
 constexpr std::uint32_t COMPONENTS_RGB = 3;
+/// A frame's planes in a batch's planes buffer: Y0, then Y1 and Y2, each a frame's samples after the one before.
+constexpr std::uint32_t Y1_PLANE = 1, Y2_PLANE = 2;
 
 /// A batch of frames laid out for the stages (take_frames): the frames offered, and of those the frames taken (each
 /// `width` x `height`, the batch's shape), each one's place among the frames offered, its first block, its
@@ -446,15 +349,23 @@ struct FrameBatchLayout {
 struct FrameBufferSizes {
     std::uint32_t codestream = 0, blocks = 0, planes = 0, status = 0, rgb = 0;
 };
-[[nodiscard]] FrameBufferSizes frame_buffer_sizes (const FrameBatchLayout& batch) noexcept;
+/// Sets `sizes` to the bytes each of `batch`'s buffers needs.
+/// @return Success; SIMD_INVALID_ARGUMENT naming the buffer and its bytes where one passes 32 bits, which take_frames
+/// never lays out, `sizes` then unchanged.
+[[nodiscard]] Result frame_buffer_sizes (const FrameBatchLayout& batch, FrameBufferSizes& sizes) noexcept;
 
-/// Whether taken frame `at` of `batch` (its place in the order taken) decoded: its every block's status in `statuses`,
-/// the cleanup stage's, read back, DECODED. For a host whose frames stay on the device, where decoded_frames needs them read back.
-[[nodiscard]] bool is_frame_decoded (const FrameBatchLayout& batch, std::size_t at, std::span<const std::uint32_t> statuses) noexcept;
+/// Sets `decoded` to whether taken frame `at` of `batch` (its place in the order taken) decoded: its every block's status
+/// in `statuses`, the cleanup stage's, read back, DECODED. For a host whose frames stay on the device, where
+/// decoded_frames needs them read back.
+/// @return Success; SIMD_INVALID_ARGUMENT naming the values where `at` is past the frames taken or `statuses` ends
+/// before the frame's last block, `decoded` then unchanged.
+[[nodiscard]] Result is_frame_decoded (const FrameBatchLayout& batch, std::size_t at, std::span<const std::uint32_t> statuses,
+                                       bool& decoded) noexcept;
 
 /// Sets `frames` to each frame offered to `batch`: its pixels within `rgb` (the batch's pixels as record_frames wrote
 /// them, read back) where its every block decoded (is_frame_decoded), else empty, the CPU's to decode.
-/// @return Success; SIMD_ALLOCATION_FAILED where `frames` cannot grow, `frames` then empty.
+/// @return Success; SIMD_INVALID_ARGUMENT naming both sizes where `rgb` is short of the frames taken or `statuses` of
+/// their blocks, and SIMD_ALLOCATION_FAILED where `frames` cannot grow, `frames` then empty.
 [[nodiscard]] Result decoded_frames (const FrameBatchLayout& batch, std::span<const std::uint32_t> statuses, std::span<const std::uint8_t> rgb,
                                      std::vector<std::span<const std::uint8_t>>& frames) noexcept;
 
@@ -471,20 +382,176 @@ struct FrameRun {
 };
 
 /// The three stages' pipelines and the cleanup's tables on `device`, the tables written.
-inline constexpr auto make_frame_stages = []<ComputeDevice Device>(Device& device, FrameStages<Device>& stages) noexcept -> Result {
-    Result made = make_ht_cleanup(device, stages.cleanup);
+template <ComputeDevice Device>
+[[nodiscard]] Result make_frame_stages (Device& device, FrameStages<Device>& stages) noexcept;
+
+/// Each of `run`'s buffers made anew where it holds fewer bytes than `batch` needs (frame_buffer_sizes, whose refusal it
+/// returns). Pre: no submission that reads one is outstanding, since the old one is released (as the device releases a
+/// buffer).
+template <ComputeDevice Device>
+[[nodiscard]] Result grow_frame_run (Device& device, FrameRun<Device>& run, const FrameBatchLayout& batch) noexcept;
+
+/**
+ * @brief Records a batch's three stages on `run`: the HT cleanup of every block, the inverse wavelet of every plane and
+ * the inverse colour transform of every frame into `run.rgb`, interleaved RGB8 frame after frame in the order taken.
+ * Pre: `run` grown to the batch, its codestream and blocks written as the layout says.
+ * @return Success; a failure naming the value when `batch` takes no frame, or a stage's failure.
+ */
+template <RecordingDevice Device>
+[[nodiscard]] Result record_frames (Device& device, const FrameStages<Device>& stages, const FrameRun<Device>& run, const FrameBatchLayout& batch) noexcept;
+
+// ===================================================================================================
+// The recording functions' bodies, below what a program writes (CONTRIBUTING.md rule 15). Each is declared above
+// with its doc comment.
+// ===================================================================================================
+
+template <RecordingDevice Device>
+Result make_inverse_colour (Device& device, std::optional<typename Device::Pipeline>& pipeline) noexcept
+{
+    return device.create_pipeline(PipelineDesc{.spirv               = Shaders::INVERSE_COLOUR,
+                                               .entry               = "main",
+                                               .buffers             = INVERSE_COLOUR_BUFFERS,
+                                               .push_constant_bytes = INVERSE_COLOUR_WORDS * WORD_BYTES},
+                                  pipeline);
+}
+
+template <RecordingDevice Device>
+Result record_inverse_colour (Device& device, const typename Device::Pipeline& pipeline, const ColourBuffers<Device>& buffers) noexcept
+{
+    const std::uint32_t pixels = buffers.pixels;
+    if (pixels == 0 || pixels > INVERSE_COLOUR_PIXELS_MAX) {
+        return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT,
+                               "inverse colour of " + std::to_string(pixels) + " pixels, outside 1 to " +
+                               std::to_string(INVERSE_COLOUR_PIXELS_MAX));
+    }
+    // The samples each component reads: through the last pixel's, at its frame and offset.
+    std::uint64_t reach = pixels;
+    if (buffers.frame_samples != 0) {
+        const std::uint64_t last = pixels - 1, frame = last / buffers.frame_samples;
+        reach = frame * buffers.frame_stride + (last - frame * buffers.frame_samples) + 1;
+    }
+    const std::array<const typename Device::Buffer*, INVERSE_COLOUR_BUFFERS> bound{&buffers.y0, &buffers.y1, &buffers.y2, &buffers.rgb};
+    const std::array<std::uint64_t, INVERSE_COLOUR_BUFFERS> needed{reach * sizeof(std::int32_t), (reach + buffers.y1_offset) * sizeof(std::int32_t),
+                                                                   (reach + buffers.y2_offset) * sizeof(std::int32_t), inverse_colour_rgb_bytes(pixels)};
+    for (std::size_t at = 0; at < bound.size(); ++at) {
+        if (bound[at]->bytes() >= needed[at]) continue;
+        return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT,
+                               "inverse colour buffer " + std::to_string(at) + " of " + std::to_string(bound[at]->bytes()) +
+                               " bytes, below the " + std::to_string(needed[at]) + " that " + std::to_string(pixels) + " pixels need");
+    }
+    const std::uint32_t groups = (pixels + INVERSE_COLOUR_PIXELS_A_GROUP - 1) / INVERSE_COLOUR_PIXELS_A_GROUP;
+    const std::array<std::uint32_t, INVERSE_COLOUR_WORDS> constants{pixels, buffers.frame_samples, buffers.frame_stride, buffers.y1_offset, buffers.y2_offset};
+    return device.dispatch(Dispatch<Device>{.pipeline       = pipeline,
+                                            .groups         = {groups, 1, 1},
+                                            .push_constants = std::as_bytes(std::span(constants)),
+                                            .buffers        = bound});
+}
+
+template <RecordingDevice Device>
+Result make_inverse_53 (Device& device, std::optional<typename Device::Pipeline>& pipeline) noexcept
+{
+    return device.create_pipeline(PipelineDesc{.spirv               = Shaders::INVERSE_53,
+                                               .entry               = "main",
+                                               .buffers             = INVERSE_53_BUFFERS,
+                                               .push_constant_bytes = INVERSE_53_WORDS * WORD_BYTES},
+                                  pipeline);
+}
+
+template <RecordingDevice Device>
+Result record_inverse_53 (Device& device, const typename Device::Pipeline& pipeline, const WaveletBuffers<Device>& buffers) noexcept
+{
+    const auto refuse = [](const std::string& why) {
+        return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT, "inverse wavelet: " + why);
+    };
+    const std::uint64_t plane_samples = std::uint64_t{buffers.width} * buffers.height;
+    if (buffers.plane_count == 0 || buffers.plane_count > WORKGROUPS_MAX)
+        return refuse(std::to_string(buffers.plane_count) + " planes, outside 1 to " + std::to_string(WORKGROUPS_MAX));
+    if (buffers.levels > SIMD::WAVELET_LEVELS_MAX) return refuse(std::to_string(buffers.levels) + " levels");
+    if (plane_samples == 0 || (plane_samples + Shaders::INVERSE_53_WORKGROUP - 1) / Shaders::INVERSE_53_WORKGROUP > WORKGROUPS_MAX)
+        return refuse("planes of " + std::to_string(buffers.width) + " x " + std::to_string(buffers.height) + " samples");
+    const std::uint64_t needed = plane_samples * buffers.plane_count * sizeof(std::int32_t);
+    if (buffers.planes.bytes() < needed || buffers.scratch.bytes() < needed)
+        return refuse("buffers of " + std::to_string(buffers.planes.bytes()) + " and " + std::to_string(buffers.scratch.bytes()) +
+                      " bytes, below the " + std::to_string(needed) + " the planes need");
+    for (std::uint32_t level = buffers.levels; level >= 1; --level) {
+        // Level k's region: the plane's at 2^(k-1) times coarser sampling.
+        const SIMD::ResolutionRange across = SIMD::resolution_range(buffers.x0, std::uint64_t{buffers.x0} + buffers.width, level - 1);
+        const SIMD::ResolutionRange down = SIMD::resolution_range(buffers.y0, std::uint64_t{buffers.y0} + buffers.height, level - 1);
+        const auto width = static_cast<std::uint32_t>(across.end - across.first), height = static_cast<std::uint32_t>(down.end - down.first);
+        if (width == 0 || height == 0) continue;
+        const std::uint32_t groups = (width * height + Shaders::INVERSE_53_WORKGROUP - 1) / Shaders::INVERSE_53_WORKGROUP;
+        for (std::uint32_t vertical = 0; vertical < LIFTING_PASSES; ++vertical) {   // the rows, then the columns (T.800 F.3.2)
+            const std::array<std::uint32_t, INVERSE_53_WORDS> pass{static_cast<std::uint32_t>(plane_samples), buffers.width, width, height,
+                                                                   static_cast<std::uint32_t>((vertical ? down.first : across.first) & 1), vertical};
+            const std::array<const typename Device::Buffer*, INVERSE_53_BUFFERS> bound{vertical ? &buffers.scratch : &buffers.planes,
+                                                                                     vertical ? &buffers.planes : &buffers.scratch};
+            const Result recorded = device.dispatch(Dispatch<Device>{.pipeline       = pipeline,
+                                                                     .groups         = {groups, buffers.plane_count, 1},
+                                                                     .push_constants = std::as_bytes(std::span(pass)),
+                                                                     .buffers        = bound});
+            if (recorded.failed()) return recorded;
+        }
+    }
+    return Result::success();
+}
+
+template <RecordingDevice Device>
+Result make_ht_cleanup (Device& device, std::optional<typename Device::Pipeline>& pipeline) noexcept
+{
+    return device.create_pipeline(PipelineDesc{.spirv               = Shaders::HT_CLEANUP,
+                                               .entry               = "main",
+                                               .buffers             = HT_CLEANUP_BUFFERS,
+                                               .push_constant_bytes = WORD_BYTES},
+                                  pipeline);
+}
+
+template <RecordingDevice Device>
+Result record_ht_cleanup (Device& device, const typename Device::Pipeline& pipeline, const CleanupBuffers<Device>& buffers) noexcept
+{
+    const std::uint32_t count = buffers.block_count;
+    if (count == 0 || count > HT_CLEANUP_BLOCKS_MAX) {
+        return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT,
+                               "HT cleanup of " + std::to_string(count) + " blocks, outside 1 to " + std::to_string(HT_CLEANUP_BLOCKS_MAX));
+    }
+    std::span<const std::uint32_t> tables;
+    const Result listed = ht_cleanup_tables(tables);
+    if (listed.failed()) return listed;
+    const std::array<const typename Device::Buffer*, HT_CLEANUP_BUFFERS> bound{&buffers.codestream, &buffers.blocks, &buffers.tables,
+                                                                             &buffers.planes, &buffers.status};
+    const std::array<std::uint64_t, HT_CLEANUP_BUFFERS> needed{WORD_BYTES, std::uint64_t{count} * sizeof(CleanupBlock),
+                                                               tables.size_bytes(), WORD_BYTES, std::uint64_t{count} * WORD_BYTES};
+    for (std::size_t at = 0; at < bound.size(); ++at) {
+        if (bound[at]->bytes() >= needed[at]) continue;
+        return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT,
+                               "HT cleanup buffer " + std::to_string(at) + " of " + std::to_string(bound[at]->bytes()) +
+                               " bytes, below the " + std::to_string(needed[at]) + " that " + std::to_string(count) + " blocks need");
+    }
+    const std::uint32_t groups = (count + Shaders::HT_CLEANUP_WORKGROUP - 1) / Shaders::HT_CLEANUP_WORKGROUP;
+    return device.dispatch(Dispatch<Device>{.pipeline       = pipeline,
+                                            .groups         = {groups, 1, 1},
+                                            .push_constants = std::as_bytes(std::span(&count, 1)),
+                                            .buffers        = bound});
+}
+
+template <ComputeDevice Device>
+Result make_frame_stages (Device& device, FrameStages<Device>& stages) noexcept
+{
+    std::span<const std::uint32_t> tables;
+    Result made = ht_cleanup_tables(tables);
+    if (made.succeeded()) made = make_ht_cleanup(device, stages.cleanup);
     if (made.succeeded()) made = make_inverse_53(device, stages.wavelet);
     if (made.succeeded()) made = make_inverse_colour(device, stages.colour);
-    const std::span<const std::uint32_t> tables = ht_cleanup_tables();
     if (made.succeeded()) made = device.create_buffer(BufferDesc{.bytes = static_cast<std::uint32_t>(tables.size_bytes())}, stages.tables);
     if (made.succeeded()) made = device.write_buffer(*stages.tables, 0, std::as_bytes(tables));
     return made;
-};
+}
 
-/// Each of `run`'s buffers made anew where it holds fewer bytes than `batch` needs. Pre: no submission that reads one is
-/// outstanding, since the old one is released (as the device releases a buffer).
-inline constexpr auto grow_frame_run = []<ComputeDevice Device>(Device& device, FrameRun<Device>& run, const FrameBatchLayout& batch) noexcept -> Result {
-    const FrameBufferSizes sizes = frame_buffer_sizes(batch);
+template <ComputeDevice Device>
+Result grow_frame_run (Device& device, FrameRun<Device>& run, const FrameBatchLayout& batch) noexcept
+{
+    FrameBufferSizes sizes;
+    const Result sized = frame_buffer_sizes(batch, sizes);
+    if (sized.failed()) return sized;
     const std::array<std::pair<std::optional<typename Device::Buffer>*, std::uint32_t>, 6> needs{
         {{&run.codestream, sizes.codestream}, {&run.blocks, sizes.blocks}, {&run.planes, sizes.planes},
          {&run.scratch, sizes.planes}, {&run.status, sizes.status}, {&run.rgb, sizes.rgb}}};
@@ -495,16 +562,11 @@ inline constexpr auto grow_frame_run = []<ComputeDevice Device>(Device& device, 
         if (made.failed()) return made;
     }
     return Result::success();
-};
+}
 
-/**
- * @brief Records a batch's three stages on `run`: the HT cleanup of every block, the inverse wavelet of every plane and
- * the inverse colour transform of every frame into `run.rgb`, interleaved RGB8 frame after frame in the order taken.
- * Pre: `run` grown to the batch, its codestream and blocks written as the layout says.
- * @return Success; a failure naming the value when `batch` takes no frame, or a stage's failure.
- */
-inline constexpr auto record_frames =
-    []<RecordingDevice Device>(Device& device, const FrameStages<Device>& stages, const FrameRun<Device>& run, const FrameBatchLayout& batch) noexcept -> Result {
+template <RecordingDevice Device>
+Result record_frames (Device& device, const FrameStages<Device>& stages, const FrameRun<Device>& run, const FrameBatchLayout& batch) noexcept
+{
     if (batch.taken.empty()) {
         return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT, "a batch of frames that takes none");
     }
@@ -520,8 +582,8 @@ inline constexpr auto record_frames =
     if (recorded.failed()) return recorded;
     return record_inverse_colour(device, *stages.colour,
                                  ColourBuffers<Device>{*run.planes, *run.planes, *run.planes, *run.rgb, frames * frame_samples,
-                                                       frame_samples, COMPONENTS_RGB * frame_samples, frame_samples, 2 * frame_samples});
-};
+                                                       frame_samples, COMPONENTS_RGB * frame_samples, Y1_PLANE * frame_samples, Y2_PLANE * frame_samples});
+}
 
 } // namespace Htj2k
 } // namespace Iris

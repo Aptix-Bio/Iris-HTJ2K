@@ -10,6 +10,7 @@
  * before its columns at each level, lowest level first, an empty region skipped), and each refusal before anything
  * is recorded.
  */
+#include <concepts>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -31,9 +32,7 @@ struct Recorder {
     struct Pipeline { std::uint32_t id = 0; };
     struct Buffer {
         std::uint32_t size = 0;
-        Memory        where = Memory::DEVICE_LOCAL;
         [[nodiscard]] std::uint32_t bytes () const noexcept { return size; }
-        [[nodiscard]] Memory memory () const noexcept { return where; }
     };
     struct Recorded {
         std::uint32_t                pipeline;
@@ -60,21 +59,43 @@ struct Recorder {
 static_assert(RecordingDevice<Recorder>, "the recorder offers what a stage records through");
 static_assert(!ComputeDevice<Recorder>, "and nothing a host needs, which the stages never ask for");
 
-template <class Make>
+template <std::invocable<Recorder&, std::optional<Recorder::Pipeline>&> Make>
 Recorder::Pipeline made (Recorder& device, Make&& make)
 {
     std::optional<Recorder::Pipeline> pipeline;
     REQUIRE(make(device, pipeline).succeeded());
     return *pipeline;
 }
+
+bool contains (const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+/// A batch of two 240 x 240 frames, as take_frames lays them out.
+FrameBatchLayout two_frames (const Bytes& first, const Bytes& second)
+{
+    const std::span<const std::uint8_t> offered[] {first, second};
+    FrameBatchLayout batch;
+    batch.width = batch.height = 240;
+    std::vector<std::span<const std::uint8_t>> taken;
+    REQUIRE(take_frames(batch, offered, std::uint64_t {1} << 40, taken).succeeded());
+    REQUIRE(taken.size() == 2);
+    return batch;
+}
+
+/// The cleanup's tables, as ht_cleanup_tables lists them.
+std::span<const std::uint32_t> cleanup_tables ()
+{
+    std::span<const std::uint32_t> tables;
+    REQUIRE(ht_cleanup_tables(tables).succeeded());
+    return tables;
+}
 } // namespace
 
 TEST_CASE("Each stage's pipeline names its shader, its buffers and its push constants", "[Device_01]")
 {
     Recorder device;
-    (void)made(device, make_inverse_colour);
-    (void)made(device, make_ht_cleanup);
-    (void)made(device, make_inverse_53);
+    (void)made(device, make_inverse_colour<Recorder>);
+    (void)made(device, make_ht_cleanup<Recorder>);
+    (void)made(device, make_inverse_53<Recorder>);
     REQUIRE(device.pipelines.size() == 3);
     CHECK(device.pipelines[0].buffers == INVERSE_COLOUR_BUFFERS);
     CHECK(device.pipelines[0].push_constant_bytes == 5 * WORD_BYTES);
@@ -93,8 +114,8 @@ TEST_CASE("Each stage's pipeline names its shader, its buffers and its push cons
 TEST_CASE("The HT cleanup stage records one dispatch over its blocks, and refuses what does not fit", "[Device_03]")
 {
     Recorder device;
-    const Recorder::Pipeline pipeline = made(device, make_ht_cleanup);
-    const Recorder::Buffer codestream{64}, blocks{100 * sizeof(CleanupBlock)}, tables{static_cast<std::uint32_t>(ht_cleanup_tables().size_bytes())},
+    const Recorder::Pipeline pipeline = made(device, make_ht_cleanup<Recorder>);
+    const Recorder::Buffer codestream{64}, blocks{100 * sizeof(CleanupBlock)}, tables{static_cast<std::uint32_t>(cleanup_tables().size_bytes())},
                            planes{4096}, status{400};
     REQUIRE(record_ht_cleanup(device, pipeline, CleanupBuffers<Recorder>{codestream, blocks, tables, planes, status, 100}).succeeded());
     REQUIRE(device.dispatches.size() == 1);
@@ -106,13 +127,13 @@ TEST_CASE("The HT cleanup stage records one dispatch over its blocks, and refuse
     const Recorder::Buffer short_tables{16};
     CHECK(record_ht_cleanup(device, pipeline, CleanupBuffers<Recorder>{codestream, blocks, short_tables, planes, status, 100}).failed());
     CHECK(device.dispatches.size() == 1);   // a refusal records nothing
-    CHECK(ht_cleanup_tables().size() == 2 * 1024 + 2 * 320);
+    CHECK(cleanup_tables().size() == 2 * Shaders::HT_CLEANUP_VLC_TABLE_ENTRIES + 2 * Shaders::HT_CLEANUP_UVLC_TABLE_ENTRIES);   // both rows' CxtVLC tables, then both U-VLC tables
 }
 
 TEST_CASE("The inverse wavelet stage records each level's rows then its columns, lowest level first", "[Device_04]")
 {
     Recorder device;
-    const Recorder::Pipeline pipeline = made(device, make_inverse_53);
+    const Recorder::Pipeline pipeline = made(device, make_inverse_53<Recorder>);
     constexpr std::uint32_t planes_count = 6, side = 240;
     const Recorder::Buffer planes{planes_count * side * side * 4}, scratch{planes_count * side * side * 4};
     REQUIRE(record_inverse_53(device, pipeline, WaveletBuffers<Recorder>{planes, scratch, planes_count, side, side, 0, 0, 2}).succeeded());
@@ -146,7 +167,7 @@ TEST_CASE("The inverse wavelet stage records each level's rows then its columns,
 TEST_CASE("The inverse colour stage pushes a batch's layout and checks each component's reach", "[Device_02][Device_05]")
 {
     Recorder device;
-    const Recorder::Pipeline pipeline = made(device, make_inverse_colour);
+    const Recorder::Pipeline pipeline = made(device, make_inverse_colour<Recorder>);
     constexpr std::uint32_t frames = 5, frame_samples = 35, pixels = frames * frame_samples;
     const Recorder::Buffer planes{frames * 3 * frame_samples * 4}, rgb{static_cast<std::uint32_t>(inverse_colour_rgb_bytes(pixels))};
     REQUIRE(record_inverse_colour(device, pipeline, ColourBuffers<Recorder>{planes, planes, planes, rgb, pixels, frame_samples, 3 * frame_samples,
@@ -196,7 +217,8 @@ TEST_CASE("A batch lays its frames out word-aligned after each other, takes only
     CHECK(full.blocks.size() == batch.blocks.size());
     CHECK(full.taken.size() == 2);
 
-    const FrameBufferSizes sizes = frame_buffer_sizes(batch);
+    FrameBufferSizes sizes;
+    REQUIRE(frame_buffer_sizes(batch, sizes).succeeded());
     CHECK(sizes.codestream == batch.codestream_bytes);
     CHECK(sizes.blocks == batch.blocks.size() * sizeof(CleanupBlock));
     CHECK(sizes.planes == batch.plane_samples * sizeof(std::int32_t));
@@ -208,7 +230,7 @@ TEST_CASE("A batch lays its frames out word-aligned after each other, takes only
     REQUIRE(make_ht_cleanup(device, stages.cleanup).succeeded());
     REQUIRE(make_inverse_53(device, stages.wavelet).succeeded());
     REQUIRE(make_inverse_colour(device, stages.colour).succeeded());
-    stages.tables = Recorder::Buffer {static_cast<std::uint32_t>(ht_cleanup_tables().size_bytes())};
+    stages.tables = Recorder::Buffer {static_cast<std::uint32_t>(cleanup_tables().size_bytes())};
     FrameRun<Recorder> run;
     run.codestream = Recorder::Buffer {sizes.codestream};
     run.blocks = Recorder::Buffer {sizes.blocks};
@@ -239,10 +261,71 @@ TEST_CASE("A batch lays its frames out word-aligned after each other, takes only
     REQUIRE(decoded_frames(batch, statuses, rgb, decoded).succeeded());
     CHECK(decoded[0].size() == frame_bytes);
     CHECK(decoded[5].empty());
-    REQUIRE(decoded_frames(batch, std::span(statuses).first(first_blocks), rgb, decoded).succeeded());
-    CHECK(decoded[5].empty());   // statuses short of its blocks
 
     FrameBatchLayout none;
     none.width = none.height = 240;
     CHECK(record_frames(device, stages, run, none).failed());
+}
+
+TEST_CASE("A batch's outcome refuses statuses or pixels short of its frames, naming both sizes", "[Device_06]")
+{
+    const Bytes first = build(Frame {}), second = build(Frame {.progression = 0});
+    const FrameBatchLayout batch = two_frames(first, second);
+    const std::size_t frame_bytes = std::size_t {240} * 240 * COMPONENTS_RGB;
+    const std::vector<std::uint8_t> rgb(2 * frame_bytes);
+    const std::vector<std::uint32_t> statuses(batch.blocks.size(), static_cast<std::uint32_t>(CleanupStatus::DECODED));
+    std::vector<std::span<const std::uint8_t>> decoded;
+    // Pixels a byte short of the second frame's: refused, naming both sizes, so the caller sees its own mistake named
+    // where a frame left to the CPU would have hidden it.
+    const Iris::Result short_rgb = decoded_frames(batch, statuses, std::span(rgb).first(rgb.size() - 1), decoded);
+    CHECK(short_rgb.failed());
+    CHECK(contains(short_rgb.message, std::to_string(rgb.size() - 1)));
+    CHECK(contains(short_rgb.message, std::to_string(rgb.size())));
+    CHECK(decoded.empty());
+    // Statuses one short of the second frame's blocks: refused, naming both counts.
+    const Iris::Result short_statuses = decoded_frames(batch, std::span(statuses).first(statuses.size() - 1), rgb, decoded);
+    CHECK(short_statuses.failed());
+    CHECK(contains(short_statuses.message, std::to_string(statuses.size() - 1)));
+    CHECK(contains(short_statuses.message, std::to_string(statuses.size())));
+    CHECK(decoded.empty());
+}
+
+TEST_CASE("A frame's outcome refuses a frame past the batch and statuses short of its blocks, naming the values", "[Device_06]")
+{
+    const Bytes first = build(Frame {}), second = build(Frame {.progression = 0});
+    const FrameBatchLayout batch = two_frames(first, second);
+    std::vector<std::uint32_t> statuses(batch.blocks.size(), static_cast<std::uint32_t>(CleanupStatus::DECODED));
+    bool decoded = false;
+    REQUIRE(is_frame_decoded(batch, 1, statuses, decoded).succeeded());
+    CHECK(decoded);
+    statuses.back() = static_cast<std::uint32_t>(CleanupStatus::OVERRUN);
+    REQUIRE(is_frame_decoded(batch, 1, statuses, decoded).succeeded());
+    CHECK_FALSE(decoded);
+    REQUIRE(is_frame_decoded(batch, 0, statuses, decoded).succeeded());
+    CHECK(decoded);   // the first frame's blocks all decoded
+    // Frame 2 of a batch that took 2: refused, naming both, so a wrong index is named where a frame left to the CPU would hide it.
+    decoded = true;
+    const Iris::Result past = is_frame_decoded(batch, 2, statuses, decoded);
+    CHECK(past.failed());
+    CHECK(contains(past.message, "frame 2 of a batch that took 2"));
+    CHECK(decoded);   // unchanged
+    // Statuses that end before the second frame's last block: refused, naming both counts.
+    const Iris::Result short_statuses = is_frame_decoded(batch, 1, std::span(statuses).first(statuses.size() - 1), decoded);
+    CHECK(short_statuses.failed());
+    CHECK(contains(short_statuses.message, std::to_string(statuses.size() - 1)));
+    CHECK(contains(short_statuses.message, std::to_string(statuses.size())));
+}
+
+TEST_CASE("A batch's buffer sizes are refused past 32 bits, naming the buffer and its bytes", "[Device_06]")
+{
+    // Two frames of 65535 x 65535 take 25,769,017,350 bytes of RGB, past what a 32-bit size holds; take_frames never lays
+    // such a batch out, a layout built otherwise may.
+    FrameBatchLayout batch;
+    batch.width = batch.height = 65535;
+    batch.taken = {0, 1};
+    FrameBufferSizes sizes {.rgb = 7};
+    const Iris::Result refused = frame_buffer_sizes(batch, sizes);
+    CHECK(refused.failed());
+    CHECK(contains(refused.message, "rgb buffer of " + std::to_string(inverse_colour_rgb_bytes(std::uint64_t {2} * 65535 * 65535)) + " bytes"));
+    CHECK(sizes.rgb == 7);   // unchanged
 }

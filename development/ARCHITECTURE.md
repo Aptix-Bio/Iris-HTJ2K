@@ -17,11 +17,11 @@ HTJ2K codec of its own.
 
 ```mermaid
 flowchart LR
-    H["Iris-Headers<br/>Result · Buffer"] --> HTJ["Iris-HTJ2K<br/>include/IrisHtj2k.hpp<br/>Iris::SIMD kernels (Highway)"]
+    H["Iris-Headers<br/>Result · Buffer"] --> HTJ["Iris-HTJ2K<br/>include/IrisHtj2k.hpp: Iris::SIMD kernels (Highway)<br/>priv/IrisHtj2kDevice.hpp: the GPU stages"]
     HWY["Google Highway 1.2.0"] -->|"inside src/ only"| HTJ
-    HTJ -->|"vcpkg overlay port"| S["Iris-Slide<br/>HTJ2K frames decoded for its encoder"]
+    HTJ -->|"vcpkg overlay port: the CPU decode,<br/>and the GPU stages on its open Vulkan device"| S["Iris-Slide<br/>HTJ2K frames decoded for its encoder"]
     HTJ -.->|"planned"| SC["a planned open-source<br/>scanner library"]
-    HTJ -.->|"planned: the GPU path"| C["Iris-Core"]
+    HTJ -->|"the GPU stages on its own device"| C["Iris-Core"]
 ```
 
 ## 2. How it is built
@@ -63,28 +63,78 @@ flowchart LR
   block whose samples may hold more than 25 MagSgn bits (more than 23 missing bit-planes, past what a lane's 32-bit
   gather reaches) is refused by name, as 8-bit frames never hold one (decided 2026-12-14 by the maintainer: one path
   for step 2, SerialPathQuestion_6).
-- **The interface.** One header, `include/IrisHtj2k.hpp`, which includes only the standard library and
-  Iris-Headers' `IrisTypes.hpp`. Each function takes spans or a plain struct and returns an `Iris::Result`.
+- **The interface.** One public header, `include/IrisHtj2k.hpp`, which includes only the standard library and
+  Iris-Headers' `IrisTypes.hpp`. Each function takes spans or a plain struct and returns an `Iris::Result`. The GPU
+  stages' header, `priv/IrisHtj2kDevice.hpp`, is installed beside it for the programs that plug a device into the
+  stages (DeviceQuestion_8's amendment of 2026-12-15).
 - **The GPU stages** (DeviceQuestion_8). A stage that runs on a GPU is its shader, written in Slang under
-  `src/shaders/` and compiled to SPIR-V by the build, and a recording function: a lambda templated on a device
+  `src/shaders/` and compiled to SPIR-V by the build, and a recording function: a function templated on a device
   type that names the stage's buffers and dispatches through the device's operations, and holds no queue,
   submission or memory policy; a batch's layout is the codec's, and how many frames a batch holds and the memory
-  its planes may take are the caller's (decided 2026-12-14 by the maintainer: "users can define what their maxes
-  are"). `include/IrisHtj2kDevice.hpp` lists the operations a stage records through as the
+  its planes may take are the caller's (decided 2026-12-14 by the maintainer). `priv/IrisHtj2kDevice.hpp` lists the operations a stage records through as the
   C++ concept `RecordingDevice`, and those a host adds as `ComputeDevice`, so any device type that offers them
   runs the stages. The repository holds no device and no Vulkan code: the consumer supplies its device,
   Iris-Slide's open one or Iris-Core's, so a program runs these stages on the one device it runs everything on
-  (DeviceQuestion_8, amended 2026-12-13). The stages are built with `IRIS_HTJ2K_GPU`, off by default until the CI
-  cells carry Slang's compiler; their tests here run on a device that records what they ask of it, and the
-  consumer holds them to the CPU kernels on its GPU.
+  (DeviceQuestion_8, amended 2026-12-13). The stages are built with `IRIS_HTJ2K_GPU`, off by default, since a
+  consumer's build needs Slang's compiler for them; every CI cell builds them with Slang's compiler at its pin
+  (RTM Build_02). Their recording is tested on a device that keeps what they ask of it, and their shaders run on
+  a Vulkan device of the tests' own, `tests/vulkan_test_device.hpp` (CONTRIBUTING.md rule 16), against the oracles the
+  CPU kernels are held to: T.800's equations for the wavelet and the colour transform, and for the HT cleanup the
+  images the round trip's frames were encoded from (rule 17). It runs on Mesa's software driver, lavapipe, on the Linux
+  cells, and on a GPU where one is present (decided 2026-12-15 by the maintainer, GpuOracleOnCi_3.8).
+
+  ```mermaid
+  classDiagram
+      class RecordingDevice {
+          <<concept>>
+          Pipeline
+          Buffer
+          create_pipeline(PipelineDesc, optional~Pipeline~) Result
+          dispatch(Dispatch) Result
+      }
+      class ComputeDevice {
+          <<concept>>
+          create_buffer(BufferDesc, optional~Buffer~) Result
+          write_buffer(Buffer, offset, bytes) Result
+      }
+      class Dispatch~Device~ {
+          pipeline
+          groups
+          push_constants
+          buffers
+      }
+      class FrameBatchLayout {
+          width, height
+          taken, first_block, offsets
+          blocks: CleanupBlock[]
+          codestream_bytes, plane_samples
+      }
+      class FrameBufferSizes {
+          codestream, blocks, planes, status, rgb
+      }
+      class FrameStages~Device~ {
+          cleanup, wavelet, colour pipelines
+          tables buffer
+      }
+      class FrameRun~Device~ {
+          codestream, blocks, planes, scratch, status, rgb buffers
+      }
+      RecordingDevice <|-- ComputeDevice : refines
+      RecordingDevice ..> Dispatch : records
+      FrameStages ..> ComputeDevice : made by make_frame_stages
+      FrameRun ..> ComputeDevice : grown by grow_frame_run
+      FrameBatchLayout ..> FrameBufferSizes : frame_buffer_sizes
+      FrameRun ..> FrameBufferSizes : sized to
+      FrameStages --> FrameRun : record_frames
+  ```
   A stage writes device-local buffers; a result the host reads is copied once into a
   host-coherent buffer after the stage, since a shader writing host memory across PCIe was measured several
   times slower (2026-12-12, on a discrete GPU without resizable BAR). Each GPU stage is held to its CPU kernel
   byte for byte. Built, so that a batch of frames decodes wholly on the GPU into 8-bit RGB:
   - the HT cleanup pass (RTM Device_03, `src/shaders/ht_cleanup.slang`), one invocation a code block, whose host
-    side lays out a batch's blocks from the same tier 2 the CPU runs (`append_cleanup_blocks`) and hands it the CPU
+    side lays out a batch's blocks from the same tier 2 the CPU runs (`take_frames`) and hands it the CPU
     decoder's own tables. It keeps each quad's step-1 entry in its block's own place in the plane, and finds the
-    exponent predictor's v_n again from the samples already written, so an invocation holds no array; its bit
+    exponent predictor's v_n again from the samples already written, so an invocation holds no array beyond one quad's four samples; its bit
     readers are 32-bit, so no device needs Int64;
   - the inverse 5/3 wavelet (RTM Device_04, `src/shaders/inverse_53.slang`), every plane of the batch a level's
     pass at a time, rows then columns as the CPU kernel lifts them, each invocation one output sample made from at
@@ -100,6 +150,9 @@ flowchart LR
   subgroup per block for MagSgn.
 - **Dispatch.** Every kernel is compiled for each attainable target (`foreach_target.h`) and the running CPU's
   best is chosen at run time (`HWY_DYNAMIC_DISPATCH`, DynamicDispatch_1.4), as Iris-Slide's tensor kernels are.
+  `Iris::SIMD::simd_targets` lists the targets compiled that the CPU runs, and `choose_simd_target` dispatches to one,
+  so a test or a measurement reaches Highway's dispatch through `Iris::SIMD` alone (decided 2026-12-15 by the
+  maintainer); the round trip runs every kernel on each.
 - **The build.** The static library `IrisHtj2k` (alias `Iris::Htj2k`), installed as the CMake package
   `IrisHtj2k`; its dependencies are found as installed packages first, else fetched by SHA-256
   (`cmake/dependencies.cmake`).
@@ -116,12 +169,11 @@ Each answer changes only by a dated amendment in its row.
 | ScopeQuestion_4 | How much codec? | **Decided 2026-12-12: minimal functionality, maximal efficiency.** Decode first, and only what a consumer calls; the decoder is held to fewer thread-seconds than OpenJPEG 2.5.4 on the same frames (FasterThanOpenJpeg_2.5); the encoder is added when a consumer needs it |
 | PatentQuestion_5 | How are patents handled? | **Decided 2026-12-12:** they are avoided where the design allows, and the decoder follows T.814's published method, as OpenJPEG's decoder does |
 | SerialPathQuestion_6 | Is there a scalar codec beside the kernels? | **Decided 2026-12-11: no.** Every stage is a Highway kernel (CONTRIBUTING.md rule 1). *Amended 2026-12-14 (the maintainer):* the block decoder's step 2 has the kernel alone; a block whose samples may hold more MagSgn bits than a lane gathers is refused by name, never decoded by a second path |
-| DeviceQuestion_8 | How do the GPU stages reach a device, and does an open build run them? | **Amended 2026-12-13: the consumer supplies the device.** Iris-HTJ2K is a source of kernels, shaders and recording functions, as Iris-Headers is of types: it holds no Vulkan device, so a program never opens one beside its own. Iris-Slide's open build runs the stages on its own Vulkan device, the one it encodes AV1 on, and Iris-Core's on its own; each holds the stages to the CPU kernels on its GPU. The rudimentary device built 2026-12-12 moved to Iris-Slide. The rest of the 2026-12-12 answer stands where it does not name that device. **Decided 2026-12-12:** a stage is its SPIR-V and a recording function templated on the device type, and a device is any type that offers the operations of the concepts `RecordingDevice` and `ComputeDevice`; a template argument is the seam, so this repository depends on no device's runtime type. An open build runs the stages on the rudimentary Vulkan device built here, where the system offers Vulkan 1.3, and on the CPU kernels otherwise. The device layer's header, `IrisHtj2kDevice.hpp`, and the generated header of the stages' SPIR-V it includes, are the installed headers that name a GPU (CONTRIBUTING.md rule 7); neither includes a Vulkan header. Each call's contract names where its result lies, device-local or host-coherent |
+| DeviceQuestion_8 | How do the GPU stages reach a device, and does an open build run them? | *Amended again 2026-12-15 (the maintainer):* the tests hold a Vulkan device of their own, `tests/vulkan_test_device.hpp`, kept only as far as the tests need, so each shader runs against its oracle in this repository; the library still holds none. *Amended 2026-12-15 (the maintainer):* the device layer's header is `priv/IrisHtj2kDevice.hpp`, installed for the programs that plug their device into the stages (Iris-Slide's open device, Iris-Core's), and `include/IrisHtj2k.hpp` is the one public header a caller of the codec writes against, so CONTRIBUTING.md rule 7 holds without an exception and rule 15 states the device layer's. **Amended 2026-12-13: the consumer supplies the device.** Iris-HTJ2K is a source of kernels, shaders and recording functions, as Iris-Headers is of types: it holds no Vulkan device, so a program never opens one beside its own. Iris-Slide's open build runs the stages on its own Vulkan device, the one it encodes AV1 on, and Iris-Core's on its own; each holds the stages to the CPU kernels on its GPU. The rudimentary device built 2026-12-12 moved to Iris-Slide. The rest of the 2026-12-12 answer stands where it does not name that device. **Decided 2026-12-12:** a stage is its SPIR-V and a recording function templated on the device type, and a device is any type that offers the operations of the concepts `RecordingDevice` and `ComputeDevice`; a template argument is the seam, so this repository depends on no device's runtime type. An open build runs the stages on the rudimentary Vulkan device built here, where the system offers Vulkan 1.3, and on the CPU kernels otherwise. The device layer's header, `IrisHtj2kDevice.hpp`, and the generated header of the stages' SPIR-V it includes, are the installed headers that name a GPU (CONTRIBUTING.md rule 7); neither includes a Vulkan header. Each call's contract names where its result lies, device-local or host-coherent |
 | DeviceErrorQuestion_9 | Which code does a device failure carry? | **Decided 2026-12-13 with DeviceQuestion_8:** the consumer supplies the device and reports its failures as its device makes them; a stage's refusal of its arguments carries `SIMD_INVALID_ARGUMENT`, and a batch whose layout cannot grow `SIMD_ALLOCATION_FAILED`, as the CPU kernels' do (VocabularyQuestion_3) |
+| OracleQuestion_7 | Which whole-frame fixtures does the block decoder's test use? | **Decided 2026-12-15 (the maintainer): a lossless frame's oracle is its image** (CONTRIBUTING.md rule 17). The tests build their frames: synthetic images in many shapes and codings, and 8 x 8 tiles of noise made JPEG 2000 lossless by OpenJPEG as slides store their frames, each encoded HTJ2K by OpenJPH (OpenJPEG 2.5.4 decodes HTJ2K and encodes none) and decoded by OpenJPEG and by every Highway target built (RoundTrip_01, RoundTrip_02); a whole slide of NCI's RMS collection, read through libdicom, runs the same way as an integration test on a machine that holds it (RoundTrip_03). Nothing is committed or hosted for them |
+| BlockSerialQuestion_10 | Is the HT cleanup's step 1 within rule 1? | **Decided 2026-12-15 (the maintainer): rule 1 holds as written**, every stage a Highway kernel, with no exception for a serial walk. Step 1 (MEL, VLC, U-VLC) is serial by T.814's design: each quad's codeword is read with a context made from the quads decoded before it, so no lane can start before the one beside it. It is scalar code inside the block decoder's source, with no second version beside it. Step 2, the wavelet and the colour transform are where vectors apply, and each is a Highway kernel. Step 1 and tier 2's walk are to become Highway kernels (VectorStepOne_2.7), for example a code block a lane, since a precinct's code blocks decode independently of each other |
 
 ### Open questions
 
-| Q | Question | Facts |
-|---|---|---|
-| OracleQuestion_7 | Which whole-frame fixtures does the block decoder's test use? | OpenJPEG 2.5.4 decodes HTJ2K but does not encode it; OpenJPH encodes it. A fixture is a stub the test builds or a small committed codestream; whole slides are tested outside the repository. Today the test builds frames of empty packets and cleanup segments worked by hand from T.814; a codestream with real code blocks needs an encoder, OpenJPH's or one in the test. Outside the repository, every frame of fourteen local slides (306,168 frames) decoded byte for byte as OpenJPEG 2.5.4 decodes them, in 2.32 times fewer thread-seconds with the Highway kernels dispatched to AVX2 (2026-12-13) |
-| BlockSerialQuestion_10 | Is the HT cleanup's step 1 within rule 1? | Step 1 (MEL, VLC, U-VLC) is serial by T.814's design: each quad's codeword is read with a context made from the quads decoded before it, so no lane can start before the one beside it. It is scalar code inside the block decoder's source, with no second version beside it. Step 2, the wavelet and the colour transform are where vectors apply, and each is a Highway kernel. Proposed answer, to confirm: rule 1 reads "every stage is a Highway kernel where the stage has lanes to give"; the serial walk is named in the source as the exception |
+None is open (OracleQuestion_7 decided 2026-12-15).

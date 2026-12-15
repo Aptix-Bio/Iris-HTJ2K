@@ -9,9 +9,11 @@
  * mid-grey whatever its size, levels and progression order: that case runs the parse, the band and code-block
  * geometry, tier 2 and the transforms together. The block decoder's known answers are cleanup segments worked
  * by hand from T.814 7.3 and its Table C.1, each chosen so that a misplaced stream, a lost sign or a misread
- * bit-plane gives another sample.
+ * bit-plane gives another sample. A refusal's test breaks one field of a built codestream, or cuts it after SOD to
+ * show that a bound on the frame's size is applied before tier 2 reads the tile-part.
  */
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -23,6 +25,7 @@
 #include "IrisHtj2k.hpp"
 #include "codestream_builder.hpp"
 #include "../src/IrisHtj2kBlock.hpp"
+#include "../src/IrisHtj2kFrame.hpp"
 
 namespace {
 /// The frame decoded, or the refusal's message.
@@ -37,6 +40,9 @@ std::string decode (const Bytes& codestream, Bytes& pixels, std::uint32_t channe
 }
 
 bool contains (const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+/// The SOT and SOD markers' bytes (T.800 Table A.2), to find them in a built codestream.
+constexpr std::array<std::uint8_t, 2> SOT_MARKER {0xFF, 0x90}, SOD_MARKER {0xFF, 0x93};
 } // namespace
 
 TEST_CASE("A frame's main header is read: its size, components, depth and levels", "[Codestream_01]")
@@ -100,6 +106,89 @@ TEST_CASE("A truncated or malformed codestream is refused by name, each read wit
     CHECK(contains(Iris::Htj2k::decode_frame(whole, pixels, 5).message, "5 channels"));
     Bytes small(16);
     CHECK(contains(Iris::Htj2k::decode_frame(whole, small, 3).message, "pixels of 16 bytes"));
+}
+
+TEST_CASE("A refusal of the main or tile-part header names the field and the value read", "[Codestream_01]")
+{
+    Bytes pixels;
+    CHECK(contains(Iris::Htj2k::decode_frame(Bytes {0x00, 0x01}, pixels, 3).message, "0x0001"));
+    CHECK(contains(decode(build({.width = 0}), pixels), "Xsiz 0"));
+    CHECK(contains(decode(build({.tiles_across = 2}), pixels), "XTsiz 120"));
+    // SIZ's second component given 12 bits (Ssiz 0x0B), after SOC, SIZ, Lsiz, Rsiz, the eight sizes and Csiz.
+    constexpr std::size_t SECOND_SSIZ = 2 + 2 + 2 + 2 + 8 * 4 + 2 + 3;
+    Bytes depths = build({});
+    depths[SECOND_SSIZ] = 0x0B;
+    const std::string differing = decode(depths, pixels);
+    CHECK(contains(differing, "component 0 of 8 bits"));
+    CHECK(contains(differing, "component 1 of 12 bits"));
+    // Lsot given 11, past the 10 bytes an SOT marker holds.
+    Bytes lsot = build({});
+    const auto sot = std::search(lsot.begin(), lsot.end(), SOT_MARKER.begin(), SOT_MARKER.end());
+    REQUIRE(sot != lsot.end());
+    *(sot + 3) = 11;
+    CHECK(contains(decode(lsot, pixels), "Lsot 11"));
+}
+
+TEST_CASE("read_frame_info refuses a resolution of more than one precinct, so the size it returns is bounded", "[Codestream_01]")
+{
+    Iris::Htj2k::FrameInfo info;
+    const Iris::Result wide = Iris::Htj2k::read_frame_info(build({.width = 32769, .height = 7}), info);
+    CHECK(wide.failed());
+    CHECK(contains(wide.message, "more than one precinct"));
+    const Iris::Result widest = Iris::Htj2k::read_frame_info(build({.width = 0xFFFFFFFF, .height = 0xFFFFFFFF}), info);
+    CHECK(widest.failed());
+    CHECK(contains(widest.message, "more than one precinct"));
+    REQUIRE(Iris::Htj2k::read_frame_info(build({.width = 32768, .height = 7}), info).succeeded());   // one precinct of 2^15
+    CHECK(info.width == 32768);
+}
+
+TEST_CASE("A pixel span of any size other than SIZ's width x height x channels is refused, naming both", "[FrameDecode_01]")
+{
+    const Bytes codestream = build({});
+    Bytes longer(240 * 240 * 3 + 1);
+    const Iris::Result refused = Iris::Htj2k::decode_frame(codestream, longer, 3);
+    CHECK(refused.failed());
+    CHECK(contains(refused.message, "pixels of 172801 bytes"));
+    CHECK(contains(refused.message, "172800 bytes"));
+    Bytes exact(240 * 240 * 4);
+    CHECK(Iris::Htj2k::decode_frame(codestream, exact, 4).succeeded());
+}
+
+TEST_CASE("A frame's pixel bytes are counted in 64 bits, so a count of 2^32 is refused naming it", "[FrameDecode_01]")
+{
+    // 32768 x 32768 RGBA is 2^32 bytes, which a 32-bit size_t wraps to 0, the size of the span given.
+    Bytes none;
+    const Iris::Result refused = Iris::Htj2k::decode_frame(build({.width = 32768, .height = 32768}), none, 4);
+    CHECK(refused.failed());
+    CHECK(contains(refused.message, "4294967296 bytes"));
+}
+
+TEST_CASE("decode_frame checks the pixel span against SIZ before it reads the tile-part and lays out tier 2", "[Tier2_01][FrameDecode_01]")
+{
+    // The tile-part cut after SOD: tier 2 would refuse it, but the span is refused first.
+    const Bytes whole = build({});
+    const auto sod = std::search(whole.begin(), whole.end(), SOD_MARKER.begin(), SOD_MARKER.end());
+    REQUIRE(sod != whole.end());
+    const Bytes cut(whole.begin(), sod + 2);
+    Bytes small(16);
+    CHECK(contains(Iris::Htj2k::decode_frame(cut, small, 3).message, "pixels of 16 bytes"));
+}
+
+TEST_CASE("read_frame refuses a frame whose planes pass the caller's samples before tier 2 lays it out", "[Tier2_01]")
+{
+    // 240 x 240 x 3 components: 172,800 plane samples. The tile-part cut after SOD shows that the bound comes first.
+    const Bytes whole = build({});
+    const auto sod = std::search(whole.begin(), whole.end(), SOD_MARKER.begin(), SOD_MARKER.end());
+    REQUIRE(sod != whole.end());
+    const Bytes cut(whole.begin(), sod + 2);
+    Iris::Htj2k::Detail::FrameLayout layout;
+    const Iris::Result refused = Iris::Htj2k::Detail::read_frame(cut, 172799, layout);
+    CHECK(refused.failed());
+    CHECK(contains(refused.message, "172800 plane samples"));
+    CHECK(contains(refused.message, "172799"));
+    REQUIRE(Iris::Htj2k::Detail::read_frame(whole, 172800, layout).succeeded());
+    CHECK(layout.width == 240);
+    CHECK(layout.height == 240);
 }
 
 // Block decoder known answers (T.814 7.3). A 2 x 2 block is one quad in the first quad row. Its context is 0, so

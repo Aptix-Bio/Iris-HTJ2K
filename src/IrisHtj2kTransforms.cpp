@@ -18,8 +18,12 @@
  *
  * Moved 2026-12-12 (KernelsMoved_1.2) from Iris-Headers, where they were written as
  * priv/IrisSIMDHtj2k.hpp, src/IrisSIMDHtj2k.cpp and tests/simd_htj2k_test.cpp (merged in its commit
- * ce9b5ee73adc8260567c3ac2e5808fb80accf4ab, whose history records their red and green runs), unchanged
- * apart from their names, these banners and their requirement IDs (Simd_01 and Simd_02 there).
+ * ce9b5ee73adc8260567c3ac2e5808fb80accf4ab, whose history records their red and green runs), with their names,
+ * these banners and their requirement IDs (its rows Simd 01 and Simd 02) changed. Their arithmetic is as moved; since
+ * the move, each kernel is compiled for every attainable target and exported without noexcept to Highway's dispatch
+ * tables, and called through HWY_DYNAMIC_DISPATCH in place of HWY_STATIC_DISPATCH (DynamicDispatch_1.4); a level's
+ * width and height are converted to size_t explicitly, since size_t is 32 bits on wasm32; and a level's region comes
+ * from resolution_range in IrisHtj2k.hpp, which the device layer's inverse wavelet shares.
  *
  * Copyright (c) 2026 Aptix Bio. Licensed under the MIT license.
  */
@@ -311,18 +315,12 @@ inline std::size_t stack_values (std::size_t width, std::size_t height) noexcept
     return std::max((height + 4) * pitch_of(width), row_values(width));
 }
 
-/// Level k's region (T.800 B.5): from ceil(origin / 2^(k-1)) to ceil((origin + size) / 2^(k-1)).
-struct Span { std::uint64_t first, end; };
-inline Span level_span (std::uint64_t origin, std::uint64_t size, std::uint32_t level) noexcept
-{
-    const std::uint64_t scale = std::uint64_t{1} << (level - 1);
-    return {(origin + scale - 1) / scale, (origin + size + scale - 1) / scale};
-}
-
+// Level k's region (WaveletPlane) is the plane's at 2^(k-1) times coarser sampling.
 void forward_53 (const WaveletPlane& plane, std::uint32_t levels, std::int32_t* scratch)
 {
     for (std::uint32_t level = 1; level <= levels; ++level) {
-        const Span across = level_span(plane.x0, plane.width, level), down = level_span(plane.y0, plane.height, level);
+        const ResolutionRange across = resolution_range(plane.x0, std::uint64_t{plane.x0} + plane.width, level - 1);
+        const ResolutionRange down = resolution_range(plane.y0, std::uint64_t{plane.y0} + plane.height, level - 1);
         // A level's span lies within the plane, whose sides are 32-bit, so each fits a size_t on every target.
         const auto width = static_cast<std::size_t>(across.end - across.first), height = static_cast<std::size_t>(down.end - down.first);
         if (width == 0 || height == 0) continue;
@@ -335,7 +333,8 @@ void forward_53 (const WaveletPlane& plane, std::uint32_t levels, std::int32_t* 
 void inverse_53 (const WaveletPlane& plane, std::uint32_t levels, std::int32_t* scratch)
 {
     for (std::uint32_t level = levels; level >= 1; --level) {
-        const Span across = level_span(plane.x0, plane.width, level), down = level_span(plane.y0, plane.height, level);
+        const ResolutionRange across = resolution_range(plane.x0, std::uint64_t{plane.x0} + plane.width, level - 1);
+        const ResolutionRange down = resolution_range(plane.y0, std::uint64_t{plane.y0} + plane.height, level - 1);
         // A level's span lies within the plane, whose sides are 32-bit, so each fits a size_t on every target.
         const auto width = static_cast<std::size_t>(across.end - across.first), height = static_cast<std::size_t>(down.end - down.first);
         if (width == 0 || height == 0) continue;

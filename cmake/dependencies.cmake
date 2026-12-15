@@ -1,6 +1,6 @@
 # The pinned versions of Iris-HTJ2K's dependencies (development/PIPELINE.md, rule 6; CONTRIBUTING.md rule 8).
 # Each is found as an installed package first, since a vcpkg port's build may not download; otherwise its
-# archive is fetched and checked by SHA-256. All three are under permissive licences.
+# archive is fetched and checked by SHA-256. Each is under a permissive licence.
 
 # Iris-Headers (MIT): Result and Buffer, and the Iris::SIMD error codes. Its main at the merge of its pull
 # request 24 (ce9b5ee). The archive's SHA-256 read 2026-12-12 from GitHub's archive of that commit.
@@ -17,7 +17,31 @@ set(IRIS_HTJ2K_DEP_HWY_SHA256 "7e0be78b8318e8bdbf6fa545d2ecb4c90f947df03f7aadc42
 set(IRIS_HTJ2K_DEP_CATCH2        "3.15.1")
 set(IRIS_HTJ2K_DEP_CATCH2_SHA256 "be23a52b85cf04cd9587612147a10b023d59ed9757fa1843cc99e615d6c0893c")
 
-# The GPU stages' (IRIS_HTJ2K_GPU; RTM Device_01).
+# The tests' second implementations (RTM RoundTrip_01), fetched only when the tests are built and linked into the test
+# target alone, each library's headers included by one test source: OpenJPH's by tests/roundtrip_frames.cpp, OpenJPEG's by
+# tests/openjpeg_codec.cpp (CONTRIBUTING.md rules 1 and 4). Never
+# found as installed packages, since no port's build builds the tests. Each archive's SHA-256 read 2026-12-15 from
+# GitHub's archive of the release's tag.
+# OpenJPH (BSD 2-Clause): the HTJ2K encoder the tests' frames are made with, the release whose decoder design
+# src/IrisHtj2kBlock.cpp ports. OpenJPEG has an HTJ2K decoder since 2.5.0 and no HTJ2K encoder through 2.5.4 (its
+# NEWS.md at v2.5.4, read 2026-12-15).
+set(IRIS_HTJ2K_DEP_OPENJPH        "0.33.0")
+set(IRIS_HTJ2K_DEP_OPENJPH_SHA256 "3437f296ff8531b35558650b0ed7fde45cad39394329eef4064a3d4900cf101f")
+# OpenJPEG (BSD 2-Clause): the independent decoder every round-tripped frame is also decoded by, the release Iris-Slide
+# reads HTJ2K slides through and FrameDecode_01 is measured against.
+set(IRIS_HTJ2K_DEP_OPENJPEG        "2.5.4")
+set(IRIS_HTJ2K_DEP_OPENJPEG_SHA256 "a695fbe19c0165f295a8531b1e4e855cd94d0875d2f88ec4b61080677e27188a")
+
+# The test device's (IRIS_HTJ2K_TEST_VULKAN; RTM Device_07): Vulkan-Headers (Apache-2.0 and MIT), the API's
+# declarations, and volk (MIT), the run-time loader of its entry points, compiled into each test executable that runs the
+# shaders, by the one source of it that defines VOLK_IMPLEMENTATION (tests/gpu_oracle_test.cpp, tests/rms_case_test.cpp).
+# The release the device built here at abb5c29 used; SHA-256 as recorded then (2026-12-12).
+set(IRIS_HTJ2K_DEP_VULKAN_HEADERS        "vulkan-sdk-1.4.328.0")
+set(IRIS_HTJ2K_DEP_VULKAN_HEADERS_SHA256 "ff6d96541fe836f4f18a0db71c4957cdfcdbbf4d2eca1e55ca05a0a2d3483d6b")
+set(IRIS_HTJ2K_DEP_VOLK                  "vulkan-sdk-1.4.328.0")
+set(IRIS_HTJ2K_DEP_VOLK_SHA256           "048161dd5c099cc52e7bd48b9131a05ff96e379e26236132a7db66424e98cafa")
+
+# The GPU stages' (IRIS_HTJ2K_GPU; RTM Device_01), built on every CI cell (RTM Build_02).
 # Slang's compiler, slangc (Apache-2.0 with LLVM exception), the host tool that compiles the stages'
 # shaders to SPIR-V at build time: the release the Vulkan SDK 1.4.328.0 ships, refused at any other version,
 # since another release may emit other SPIR-V. Found in dependencies/ where cmake/fetch_slang.cmake put it (the CI

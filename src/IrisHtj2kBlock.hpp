@@ -26,6 +26,35 @@ constexpr std::uint32_t BLOCK_SAMPLES_MAX = 4096;
 /// The most magnitude bit-planes a reversible sample is decoded to in an int32_t (T.800 Kmax).
 constexpr std::uint32_t KMAX_MAX          = 30;
 
+// The block decoder's packing and limits that its GPU form (ht_cleanup.slang) reads. The build hands the shader the same
+// values from one list (CMakeLists.txt, iris_htj2k_shader), and IrisHtj2kCleanupStage.cpp holds each value here equal
+// to the build's at compile time, so the two sides cannot disagree.
+
+/// A packed CxtVLC entry's fields, as OpenJPH packs them: the codeword's length in bits 0-2 (VLC_LENGTH_MASK), u_off
+/// at bit VLC_U_OFF_SHIFT, then a bit a sample n (0 to 3) of rho, e_1 and e_k at their offset plus n. The shifts are
+/// `int`, the type Highway's ShiftRightSame takes.
+constexpr std::uint32_t VLC_LENGTH_MASK = 0x7;
+constexpr int VLC_U_OFF_SHIFT = 3, VLC_RHO_SHIFT = 4, VLC_E_1_SHIFT = 8, VLC_E_K_SHIFT = 12;
+/// A quad's samples n in T.814's order (7.3.2): rho's bit for sample n is VLC_RHO_SHIFT + n.
+constexpr int SAMPLE_TOP_LEFT = 0, SAMPLE_BOTTOM_LEFT = 1, SAMPLE_TOP_RIGHT = 2, SAMPLE_BOTTOM_RIGHT = 3;
+/// A CxtVLC table's index: a quad's context (T.814 7.3.5, 0 to 7) << VLC_CODEWORD_BITS | the next VLC_CODEWORD_BITS
+/// bits of the VLC bitstream; VLC_TABLE_ENTRIES entries a table.
+constexpr std::uint32_t VLC_CODEWORD_BITS = 7, VLC_CONTEXTS = 8, VLC_TABLE_ENTRIES = VLC_CONTEXTS << VLC_CODEWORD_BITS;
+/// A U-VLC table's index (T.814 7.3.6): a mode (0 to 4) << UVLC_INDEX_BITS | the next UVLC_INDEX_BITS VLC bits;
+/// UVLC_TABLE_ENTRIES entries a table.
+constexpr std::uint32_t UVLC_INDEX_BITS = 6, UVLC_MODES = 5, UVLC_TABLE_ENTRIES = UVLC_MODES << UVLC_INDEX_BITS;
+/// A U-VLC entry's word for the GPU form (table_words): a nibble a field (UVLC_FIELD_MASK), from these offsets.
+constexpr std::uint32_t UVLC_FIELD_MASK = 0xF;
+constexpr int UVLC_SUFFIX_SHIFT = 4, UVLC_FIRST_SUFFIX_SHIFT = 8, UVLC_U0_SHIFT = 12, UVLC_U1_SHIFT = 16;
+/// The longest Scup T.814 allows (A.4: the MEL and VLC bytes together).
+constexpr std::uint32_t SCUP_MAX = 4079;
+/// Scup's bits in the cleanup segment's second-last byte (T.814 A.4: Scup = 16 Dcup[Lcup-1] + (Dcup[Lcup-2] & 0x0F)),
+/// which the MEL and VLC bitstreams read as 1s (modDcup).
+constexpr std::uint32_t SCUP_LOW_BITS = 4;
+/// The VLC bitstream's unstuffing (T.814 7.1.4, importVLCBit): after a byte above VLC_STUFFING_AFTER, a byte whose
+/// low bits VLC_STUFFED_LSBS are all 1s holds a stuffing bit in its most significant bit, and gives 7 bits.
+constexpr std::uint32_t VLC_STUFFING_AFTER = 0x8F, VLC_STUFFED_LSBS = 0x7F;
+
 /**
  * @brief Decodes one HT code block's cleanup pass (T.814 7.3: the MEL, VLC, U-VLC and MagSgn bitstreams) into
  * reversible samples.
@@ -33,7 +62,8 @@ constexpr std::uint32_t KMAX_MAX          = 30;
  * @param segment The cleanup segment's bytes, Lcup of them; Scup is read from its last two.
  * @param missing_msbs The block's missing most significant bit-planes, placeholder passes included.
  * @param kmax The band's magnitude bit-planes (T.800 E.1, Mb), at most KMAX_MAX and above missing_msbs.
- * @param width, height The block's size, each 1 to BLOCK_SIDE_MAX, at most BLOCK_SAMPLES_MAX samples.
+ * @param width, height The block's size: a nominal code block of T.800 A.6.1 or one clipped from it, so each is 1 to
+ * BLOCK_SIDE_MAX and the two rounded up to powers of two make at most BLOCK_SAMPLES_MAX samples.
  * @param out The block's first sample in its plane; each sample written, row after row `stride` apart, as the
  * two's complement integer the reversible path reconstructs: the magnitude decoded above the cleanup's
  * bit-plane, with the half bit below it where that bit-plane is above 0.
@@ -42,11 +72,18 @@ constexpr std::uint32_t KMAX_MAX          = 30;
 [[nodiscard]] Result decode_cleanup (std::span<const std::uint8_t> segment, std::uint32_t missing_msbs, std::uint32_t kmax,
                                      std::uint32_t width, std::uint32_t height, std::int32_t* out, std::size_t stride) noexcept;
 
-/// The words of the block decoder's tables, for its GPU form (ht_cleanup.slang): the first quad row's 1024 CxtVLC
-/// entries, the other rows' 1024, then the first row's and the other rows' 320 U-VLC entries, each packed as its
-/// prefix bits | suffix bits << 4 | first quad's suffix bits << 8 | u0 << 12 | u1 << 16.
-constexpr std::size_t TABLE_WORDS = 2 * 1024 + 2 * 320;
+/// The words of the block decoder's tables, for its GPU form (ht_cleanup.slang): the first quad row's CxtVLC
+/// entries, the other rows', then the first row's and the other rows' U-VLC entries, each U-VLC entry packed at
+/// the UVLC_*_SHIFT offsets.
+constexpr std::size_t TABLE_WORDS = 2 * VLC_TABLE_ENTRIES + 2 * UVLC_TABLE_ENTRIES;
 [[nodiscard]] std::span<const std::uint32_t> table_words () noexcept;
+
+/// A codestream byte's bits; after a stuffing byte 0xFF a byte gives its low STUFFED_BYTE_BITS (T.814 7.3.2 to 7.3.4).
+constexpr std::uint32_t BYTE_BITS = 8, STUFFED_BYTE_BITS = 7;
+constexpr std::uint8_t  STUFFING_BYTE = 0xFF;
+/// T.814 7.3.6's U-VLC modes for a pair of quads: the first quad alone sends u, the second alone, both, and both after a
+/// MEL event in the first quad row, whose prefixes are coded apart.
+constexpr std::uint32_t UVLC_MODE_FIRST = 1, UVLC_MODE_SECOND = 2, UVLC_MODE_BOTH = 3, UVLC_MODE_BOTH_MEL = 4;
 
 } // namespace Detail
 } // namespace Htj2k

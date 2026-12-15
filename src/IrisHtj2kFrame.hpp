@@ -40,10 +40,15 @@ struct FrameLayout {
 /**
  * @brief Reads a frame's headers and packets (T.800 Annexes A and B, T.814 B.3) to its code blocks, in the subset
  * decode_frame decodes (IrisHtj2k.hpp).
- * @return Success, or a failure with HeadersError::SIMD_INVALID_ARGUMENT naming what the frame breaks or holds
- * outside the subset. Allocates; the caller catches std::bad_alloc.
+ * @param codestream The frame's codestream, from its SOC marker.
+ * @param samples_max The most samples the caller's planes take for this frame, its three components' together. A
+ * frame whose SIZ declares more is refused before tier 2 allocates its blocks and tag trees.
+ * @param layout The frame's tile and code blocks; on failure it holds no defined values.
+ * @return Success; a failure with HeadersError::SIMD_INVALID_ARGUMENT naming what the frame breaks, what it holds
+ * outside the subset, or its samples above samples_max; or with SIMD_ALLOCATION_FAILED when its blocks cannot be
+ * allocated.
  */
-[[nodiscard]] Result read_frame (std::span<const std::uint8_t> codestream, FrameLayout& layout);
+[[nodiscard]] Result read_frame (std::span<const std::uint8_t> codestream, std::uint64_t samples_max, FrameLayout& layout) noexcept;
 
 } // namespace Detail
 } // namespace Htj2k
