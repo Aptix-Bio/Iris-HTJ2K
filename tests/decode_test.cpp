@@ -32,9 +32,9 @@ namespace {
 using DecodeChecks::contains;
 using DecodeChecks::decode;
 
-/// The SOT and SOD markers' bytes (T.800 Table A.2), to find them in a built codestream.
 /// A pixel layout no PixelLayout enumerator names, as an integer cast by a caller arrives.
 constexpr std::uint32_t FIVE_CHANNELS = 5;
+/// The SOT and SOD markers' bytes (T.800 Table A.2), to find them in a built codestream.
 constexpr std::array<std::uint8_t, 2> SOT_MARKER {0xFF, 0x90}, SOD_MARKER {0xFF, 0x93};
 } // namespace
 
