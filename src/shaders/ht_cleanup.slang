@@ -52,8 +52,9 @@ static const uint ENTRY_BITS = 16, ENTRY_MASK = (1u << ENTRY_BITS) - 1;
 // A quad: 2 x 2 samples, its four in SAMPLE_* order.
 static const uint QUAD_SIDE = 2, QUAD_SAMPLES = 4;
 // MEL_E (T.814 Table 2), a nibble a state: states 0 to MEL_LOW_STATES - 1 in MEL_E_LOW, the rest to MEL_STATE_MAX in
-// MEL_E_HIGH, from the build, which IrisHtj2kCleanupStage.cpp holds equal to IrisHtj2kBlock.hpp's MEL_EXPONENTS.
-static const uint MEL_NIBBLE_BITS = 4, MEL_NIBBLE_MASK = 0xF, MEL_LOW_STATES = 8;
+// MEL_E_HIGH, MEL_NIBBLE_BITS a state; all from the build, which IrisHtj2kCleanupStage.cpp holds equal to
+// IrisHtj2kBlock.hpp's MEL_EXPONENTS.
+static const uint MEL_NIBBLE_MASK = (1u << MEL_NIBBLE_BITS) - 1;
 // T.814 7.3.8: a magnitude is (v + 2) shifted.
 static const uint MAGNITUDE_BIAS = 2;
 // MagSgn may read MAGSGN_SLACK_BYTES (from the build) past Lcup - Scup, the CPU decoder's padding less its last read.

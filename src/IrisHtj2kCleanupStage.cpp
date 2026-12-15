@@ -73,15 +73,19 @@ static_assert(same_as_shader(Detail::EMAX_MIN, Shaders::HT_CLEANUP_EMAX_MIN) &&
               same_as_shader(Detail::MAGSGN_PADDING - Detail::MAGSGN_READ_BYTES, Shaders::HT_CLEANUP_MAGSGN_SLACK_BYTES) &&
               same_as_shader(Detail::MEL_STATE_MAX, Shaders::HT_CLEANUP_MEL_STATE_MAX),
               "the exponent predictor's floor, rho's masks, MagSgn's slack or MEL's states and the shader's differ");
-/// MEL_EXPONENTS packed a nibble a state, from state `first` on, as the shader reads MEL_E_LOW and MEL_E_HIGH.
+/// MEL_EXPONENTS packed MEL_NIBBLE_BITS a state, from state `first` on, as the shader reads MEL_E_LOW and MEL_E_HIGH.
 constexpr std::uint32_t mel_nibbles (std::size_t first, std::size_t count)
 {
-    constexpr std::uint32_t NIBBLE_BITS = 4;
     std::uint32_t packed = 0;
-    for (std::size_t state = 0; state < count; ++state) packed |= Detail::MEL_EXPONENTS[first + state] << (NIBBLE_BITS * state);
+    for (std::size_t state = 0; state < count; ++state)
+        packed |= Detail::MEL_EXPONENTS[first + state] << (Shaders::HT_CLEANUP_MEL_NIBBLE_BITS * state);
     return packed;
 }
-constexpr std::size_t MEL_LOW_STATES = 8;
+constexpr std::size_t MEL_LOW_STATES = Shaders::HT_CLEANUP_MEL_LOW_STATES;
+constexpr std::size_t WORD_BITS = 32;
+static_assert(MEL_LOW_STATES * Shaders::HT_CLEANUP_MEL_NIBBLE_BITS <= WORD_BITS &&
+                  (Detail::MEL_STATE_MAX + 1 - MEL_LOW_STATES) * Shaders::HT_CLEANUP_MEL_NIBBLE_BITS <= WORD_BITS,
+              "MEL_E_LOW's and MEL_E_HIGH's states fit their words");
 static_assert(mel_nibbles(0, MEL_LOW_STATES) == Shaders::HT_CLEANUP_MEL_E_LOW &&
                   mel_nibbles(MEL_LOW_STATES, Detail::MEL_STATE_MAX + 1 - MEL_LOW_STATES) == Shaders::HT_CLEANUP_MEL_E_HIGH,
               "MEL_E's nibbles and the shader's differ");
