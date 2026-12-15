@@ -70,21 +70,6 @@ struct SimdTarget {
 [[nodiscard]] Result choose_simd_target (std::int64_t target) noexcept;
 
 /**
- * @brief One axis of a region at 2^shift times coarser sampling (T.800 B.5): the samples [first, end) become
- * [ceil(first / 2^shift), ceil(end / 2^shift)). The wavelet's level k takes shift k - 1 (WaveletPlane), and
- * resolution r of a tile-component decomposed L times takes L - r.
- *
- * @param first, end The region's first sample and the one past its last, end at least first and below 2^63.
- * @param shift At most WAVELET_LEVELS_MAX.
- */
-struct ResolutionRange { std::uint64_t first = 0, end = 0; };
-[[nodiscard]] constexpr ResolutionRange resolution_range (std::uint64_t first, std::uint64_t end, std::uint32_t shift) noexcept
-{
-    const std::uint64_t scale = std::uint64_t{1} << shift;
-    return {(first + scale - 1) / scale, (end + scale - 1) / scale};
-}
-
-/**
  * @brief One tile-component of samples, transformed in place.
  *
  * Its samples are row-major with a row length of `width`. `x0` and `y0` are the tile-component's
@@ -206,5 +191,30 @@ struct FrameInfo {
                                    std::uint32_t channels) noexcept;
 
 } // namespace Htj2k
+
+// ===================================================================================================
+// Below what a caller writes (CONTRIBUTING.md rule 7): a helper the kernels, the frame decoder and the device layer
+// share, so the region of a level is computed in one place.
+// ===================================================================================================
+namespace SIMD {
+namespace Detail {
+
+/**
+ * @brief One axis of a region at 2^shift times coarser sampling (T.800 B.5): the samples [first, end) become
+ * [ceil(first / 2^shift), ceil(end / 2^shift)). The wavelet's level k takes shift k - 1 (WaveletPlane), and
+ * resolution r of a tile-component decomposed L times takes L - r.
+ *
+ * @param first, end The region's first sample and the one past its last, end at least first and below 2^63.
+ * @param shift At most WAVELET_LEVELS_MAX.
+ */
+struct ResolutionRange { std::uint64_t first = 0, end = 0; };
+[[nodiscard]] constexpr ResolutionRange resolution_range (std::uint64_t first, std::uint64_t end, std::uint32_t shift) noexcept
+{
+    const std::uint64_t scale = std::uint64_t{1} << shift;
+    return {(first + scale - 1) / scale, (end + scale - 1) / scale};
+}
+
+} // namespace Detail
+} // namespace SIMD
 } // namespace Iris
 #endif // IrisHtj2k_hpp

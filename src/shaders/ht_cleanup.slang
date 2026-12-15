@@ -46,20 +46,17 @@ static const uint UVLC_OTHER = UVLC_INITIAL + UVLC_TABLE_ENTRIES;
 static const int CONTEXT_WEIGHT_1 = VLC_CODEWORD_BITS, CONTEXT_WEIGHT_2 = VLC_CODEWORD_BITS + 1, CONTEXT_WEIGHT_4 = VLC_CODEWORD_BITS + 2;
 // rho's bits of a quad's right samples (2 and 3) and of its bottom samples (1 and 3), cleared where they lie outside
 // the block, and its whole field.
-static const uint RHO_RIGHT = 0xCu << VLC_RHO_SHIFT, RHO_BOTTOM = 0xAu << VLC_RHO_SHIFT, RHO_ALL = 0xFu << VLC_RHO_SHIFT;
+static const uint RHO_RIGHT = RHO_RIGHT_BITS << VLC_RHO_SHIFT, RHO_BOTTOM = RHO_BOTTOM_BITS << VLC_RHO_SHIFT, RHO_ALL = RHO_ALL_BITS << VLC_RHO_SHIFT;
 // A quad's entry as step 1 keeps it in the plane: its VLC entry in the low ENTRY_BITS, its u above them.
 static const uint ENTRY_BITS = 16, ENTRY_MASK = (1u << ENTRY_BITS) - 1;
 // A quad: 2 x 2 samples, its four in SAMPLE_* order.
 static const uint QUAD_SIDE = 2, QUAD_SAMPLES = 4;
-// MEL_E (T.814 Table 2), a nibble a state: states 0 to 7 in MEL_E_LOW (0,0,0,1,1,1,2,2), 8 to MEL_STATE_MAX in MEL_E_HIGH
-// (2,3,3,4,5), as IrisHtj2kBlock.cpp's MEL_EXPONENTS.
-static const uint MEL_E_LOW = 0x22111000u, MEL_E_HIGH = 0x54332u, MEL_NIBBLE_BITS = 4, MEL_NIBBLE_MASK = 0xF;
-static const uint MEL_LOW_STATES = 8, MEL_STATE_MAX = 12, MEL_TOP_BIT = 31;
-// T.814 7.3.7: the exponent predictor's E_max is at least 2. T.814 7.3.8: a magnitude is (v + 2) shifted.
-static const uint EMAX_MIN = 2, MAGNITUDE_BIAS = 2;
-// MagSgn may read this many bytes past Lcup - Scup, the CPU decoder's padding less its last read
-// (IrisHtj2kBlock.cpp, MAGSGN_PADDING - MAGSGN_READ_BYTES); bits a byte.
-static const uint MAGSGN_SLACK_BYTES = 16;
+// MEL_E (T.814 Table 2), a nibble a state: states 0 to MEL_LOW_STATES - 1 in MEL_E_LOW, the rest to MEL_STATE_MAX in
+// MEL_E_HIGH, from the build, which IrisHtj2kCleanupStage.cpp holds equal to IrisHtj2kBlock.hpp's MEL_EXPONENTS.
+static const uint MEL_NIBBLE_BITS = 4, MEL_NIBBLE_MASK = 0xF, MEL_LOW_STATES = 8;
+// T.814 7.3.8: a magnitude is (v + 2) shifted.
+static const uint MAGNITUDE_BIAS = 2;
+// MagSgn may read MAGSGN_SLACK_BYTES (from the build) past Lcup - Scup, the CPU decoder's padding less its last read.
 // Each bit reader holds up to READER_BITS bits, refilled a byte at a time while it holds at most READER_REFILL_AT, so a
 // byte always fits; its top bit is READER_TOP_BIT. Scup's SCUP_BYTES bytes end the segment, the VLC bytes before them.
 static const uint READER_BITS = 32, READER_REFILL_AT = READER_BITS - BYTE_BITS, READER_TOP_BIT = READER_BITS - 1, SCUP_BYTES = 2;
@@ -151,7 +148,7 @@ int mel_next_run(inout Mel mel)
     const uint exponent = mel.state < MEL_LOW_STATES ? (MEL_E_LOW >> (MEL_NIBBLE_BITS * mel.state)) & MEL_NIBBLE_MASK
                                                      : (MEL_E_HIGH >> (MEL_NIBBLE_BITS * (mel.state - MEL_LOW_STATES))) & MEL_NIBBLE_MASK;
     int run;
-    if ((mel.held >> MEL_TOP_BIT) != 0) {
+    if ((mel.held >> READER_TOP_BIT) != 0) {
         run = int(((1u << exponent) - 1) << 1);
         mel.state = min(mel.state + 1, MEL_STATE_MAX);
         mel.held <<= 1;

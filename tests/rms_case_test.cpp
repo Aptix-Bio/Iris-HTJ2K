@@ -69,7 +69,8 @@ std::string slide_path ()
     const std::unique_ptr<char, CopyRelease> copy(found);   // _dupenv_s's copy, released by std::free
     if (read == 0 && copy) value = copy.get();
 #else
-    if (const char* found = std::getenv(SLIDE_VARIABLE)) value = found;
+    const char* found = std::getenv(SLIDE_VARIABLE);
+    if (found != nullptr) value = found;
 #endif
     return value;
 }
@@ -107,11 +108,13 @@ std::uint32_t read_slide (OnFrame on_frame)
     REQUIRE(frames_element);
     // Number of Frames is an Integer String (IS): its digits, as text.
     const char* frames_text = nullptr;
-    REQUIRE(dcm_element_get_value_string(&error, frames_element, 0, &frames_text));
+    const bool frames_read = dcm_element_get_value_string(&error, frames_element, 0, &frames_text);
+    REQUIRE(frames_read);
     INFO("Number of Frames '" << frames_text << "'");
     const std::int64_t frames = std::stoll(frames_text);
     REQUIRE(frames > 0);
-    REQUIRE(dcm_filehandle_prepare_read_frame(&error, file.get()));
+    const bool prepared = dcm_filehandle_prepare_read_frame(&error, file.get());
+    REQUIRE(prepared);
     std::uint32_t handed = 0;
     for (std::uint32_t number = 1; number <= static_cast<std::uint32_t>(frames); ++number) {
         const std::unique_ptr<DcmFrame, FrameRelease> frame(dcm_filehandle_read_frame(&error, file.get(), number));

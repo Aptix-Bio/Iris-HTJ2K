@@ -26,6 +26,8 @@
 
 #include "IrisHtj2k.hpp"
 #include "codestream_builder.hpp"
+#include "decode_checks.hpp"
+#include "t800_oracle.hpp"
 
 namespace {
 using Samples = std::vector<std::int32_t>;
@@ -42,23 +44,13 @@ constexpr std::size_t QUAD_SAMPLES = 4;
 /// COD's progression orders, LRCP to CPRL (T.800 Table A.16).
 constexpr std::uint32_t PROGRESSION_ORDERS = 5;
 
-/// The frame decoded, or the refusal's message.
-std::string decode (const Bytes& codestream, Bytes& pixels)
-{
-    Iris::Htj2k::FrameInfo info;
-    const Iris::Result read = Iris::Htj2k::read_frame_info(codestream, info);
-    if (read.failed()) return read.message;
-    pixels.assign(std::size_t{info.width} * info.height * RGB, 0);
-    const Iris::Result decoded = Iris::Htj2k::decode_frame(codestream, pixels, RGB);
-    return decoded.failed() ? decoded.message : std::string();
-}
+using DecodeChecks::contains;
+using DecodeChecks::decode;
 
-bool contains (const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
-
-std::int32_t floor_div (std::int32_t value, std::int32_t by)   // by > 0
+/// T.800's floor division (t800_oracle.hpp) on these tests' 32-bit samples.
+std::int32_t floor_div (std::int32_t value, std::int32_t by)
 {
-    const std::int32_t quotient = value / by;
-    return (value % by != 0 && value < 0) ? quotient - 1 : quotient;
+    return static_cast<std::int32_t>(T800Oracle::floor_div(value, by));
 }
 
 /// decode_test.cpp's hand-worked segment (T.814 7.3): a 2 x 2 block, one quad of the first quad row, whose MEL

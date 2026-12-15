@@ -11,6 +11,7 @@
 #define IrisHtj2kBlock_hpp
 
 #include <cstddef>
+#include <array>
 #include <cstdint>
 #include <span>
 
@@ -84,6 +85,20 @@ constexpr std::uint8_t  STUFFING_BYTE = 0xFF;
 /// T.814 7.3.6's U-VLC modes for a pair of quads: the first quad alone sends u, the second alone, both, and both after a
 /// MEL event in the first quad row, whose prefixes are coded apart.
 constexpr std::uint32_t UVLC_MODE_FIRST = 1, UVLC_MODE_SECOND = 2, UVLC_MODE_BOTH = 3, UVLC_MODE_BOTH_MEL = 4;
+
+/// T.814 7.3.7: the exponent predictor's E_max is at least 2, so E_max - 1 is at least 1.
+constexpr std::uint32_t EMAX_MIN = 2;
+/// rho's bits of a quad's right samples (2 and 3) and of its bottom samples (1 and 3), before VLC_RHO_SHIFT, and its whole
+/// field; the bits a sample outside the block clears.
+constexpr std::uint32_t RHO_RIGHT_BITS = 0xC, RHO_BOTTOM_BITS = 0xA, RHO_ALL_BITS = 0xF;
+constexpr std::uint32_t RHO_RIGHT = RHO_RIGHT_BITS << VLC_RHO_SHIFT, RHO_BOTTOM = RHO_BOTTOM_BITS << VLC_RHO_SHIFT,
+                        RHO_ALL = RHO_ALL_BITS << VLC_RHO_SHIFT;
+/// MagSgn's bytes are padded with MAGSGN_PADDING bytes of 1s, and a read takes MAGSGN_READ_BYTES, so a read may start at
+/// most MAGSGN_PADDING - MAGSGN_READ_BYTES bytes past the segment's MagSgn bytes.
+constexpr std::uint32_t MAGSGN_PADDING = 24, MAGSGN_READ_BYTES = 8;
+/// MEL (T.814 7.3.3): its state k runs 0 to MEL_STATE_MAX, and MEL_E (T.814 Table 2) is k's exponent.
+constexpr std::uint32_t MEL_STATE_MAX = 12;
+constexpr std::array<std::uint32_t, MEL_STATE_MAX + 1> MEL_EXPONENTS {0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5};
 
 } // namespace Detail
 } // namespace Htj2k

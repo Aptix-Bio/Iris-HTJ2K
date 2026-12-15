@@ -129,11 +129,22 @@ std::string openjpeg_encode (std::span<const std::uint8_t> pixels, std::uint32_t
     if (!codec || !stream) return "OpenJPEG made no stream or codec";
     opj_stream_set_user_data(stream.get(), &codestream, nullptr);
     opj_stream_set_write_function(stream.get(), write_stream);
-    const bool encoded = opj_setup_encoder(codec.get(), &parameters, image.get()) && opj_start_compress(codec.get(), image.get(), stream.get())
-                      && opj_encode(codec.get(), stream.get()) && opj_end_compress(codec.get(), stream.get());
-    if (!encoded) {
+    // Each step only once the one before it succeeded, each result read into a variable before it is tested.
+    const std::string refused = "OpenJPEG refused to encode a " + std::to_string(width) + " x " + std::to_string(height) + " image at " +
+                                std::to_string(levels) + " levels: ";
+    const bool set_up = opj_setup_encoder(codec.get(), &parameters, image.get());
+    if (!set_up) return refused + "its parameters";
+    const bool started = opj_start_compress(codec.get(), image.get(), stream.get());
+    if (!started) return refused + "its start";
+    const bool coded = opj_encode(codec.get(), stream.get());
+    if (!coded) {
         codestream.clear();
-        return "OpenJPEG refused to encode a " + std::to_string(width) + " x " + std::to_string(height) + " image at " + std::to_string(levels) + " levels";
+        return refused + "its data";
+    }
+    const bool ended = opj_end_compress(codec.get(), stream.get());
+    if (!ended) {
+        codestream.clear();
+        return refused + "its end";
     }
     return {};
 }
@@ -153,14 +164,16 @@ std::string openjpeg_decode (std::span<const std::uint8_t> codestream, std::vect
     opj_stream_set_seek_function(stream.get(), seek_stream);
     opj_dparameters_t parameters;
     opj_set_default_decoder_parameters(&parameters);
-    if (!opj_setup_decoder(codec.get(), &parameters)) return "OpenJPEG refused its default decoder parameters";
+    const bool set_up = opj_setup_decoder(codec.get(), &parameters);
+    if (!set_up) return "OpenJPEG refused its default decoder parameters";
     opj_image_t* read = nullptr;
     const bool header = opj_read_header(stream.get(), codec.get(), &read);
     const std::unique_ptr<opj_image_t, ImageRelease> image(read);
     if (!header) return "OpenJPEG refused the codestream's main header";
-    if (!opj_decode(codec.get(), stream.get(), image.get()) || !opj_end_decompress(codec.get(), stream.get())) {
-        return "OpenJPEG refused the codestream's data";
-    }
+    const bool decoded = opj_decode(codec.get(), stream.get(), image.get());
+    if (!decoded) return "OpenJPEG refused the codestream's data";
+    const bool ended = opj_end_decompress(codec.get(), stream.get());
+    if (!ended) return "OpenJPEG refused the codestream's end";
     const std::string unlike = unlike_rgb8(*image);
     if (!unlike.empty()) return unlike;
     width = image->comps[0].w;

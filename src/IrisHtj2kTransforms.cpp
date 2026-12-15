@@ -23,7 +23,7 @@
  * the move, each kernel is compiled for every attainable target and exported without noexcept to Highway's dispatch
  * tables, and called through HWY_DYNAMIC_DISPATCH in place of HWY_STATIC_DISPATCH (DynamicDispatch_1.4); a level's
  * width and height are converted to size_t explicitly, since size_t is 32 bits on wasm32; and a level's region comes
- * from resolution_range in IrisHtj2k.hpp, which the device layer's inverse wavelet shares.
+ * from Detail::resolution_range in IrisHtj2k.hpp, which the device layer's inverse wavelet shares.
  *
  * Copyright (c) 2026 Aptix Bio. Licensed under the MIT license.
  */
@@ -319,8 +319,8 @@ inline std::size_t stack_values (std::size_t width, std::size_t height) noexcept
 void forward_53 (const WaveletPlane& plane, std::uint32_t levels, std::int32_t* scratch)
 {
     for (std::uint32_t level = 1; level <= levels; ++level) {
-        const ResolutionRange across = resolution_range(plane.x0, std::uint64_t{plane.x0} + plane.width, level - 1);
-        const ResolutionRange down = resolution_range(plane.y0, std::uint64_t{plane.y0} + plane.height, level - 1);
+        const Detail::ResolutionRange across = Detail::resolution_range(plane.x0, std::uint64_t{plane.x0} + plane.width, level - 1);
+        const Detail::ResolutionRange down = Detail::resolution_range(plane.y0, std::uint64_t{plane.y0} + plane.height, level - 1);
         // A level's span lies within the plane, whose sides are 32-bit, so each fits a size_t on every target.
         const auto width = static_cast<std::size_t>(across.end - across.first), height = static_cast<std::size_t>(down.end - down.first);
         if (width == 0 || height == 0) continue;
@@ -333,8 +333,8 @@ void forward_53 (const WaveletPlane& plane, std::uint32_t levels, std::int32_t* 
 void inverse_53 (const WaveletPlane& plane, std::uint32_t levels, std::int32_t* scratch)
 {
     for (std::uint32_t level = levels; level >= 1; --level) {
-        const ResolutionRange across = resolution_range(plane.x0, std::uint64_t{plane.x0} + plane.width, level - 1);
-        const ResolutionRange down = resolution_range(plane.y0, std::uint64_t{plane.y0} + plane.height, level - 1);
+        const Detail::ResolutionRange across = Detail::resolution_range(plane.x0, std::uint64_t{plane.x0} + plane.width, level - 1);
+        const Detail::ResolutionRange down = Detail::resolution_range(plane.y0, std::uint64_t{plane.y0} + plane.height, level - 1);
         // A level's span lies within the plane, whose sides are 32-bit, so each fits a size_t on every target.
         const auto width = static_cast<std::size_t>(across.end - across.first), height = static_cast<std::size_t>(down.end - down.first);
         if (width == 0 || height == 0) continue;

@@ -62,7 +62,6 @@ constexpr std::uint32_t BIT_IN_BYTE = 7;
 /// A 32-bit lane's highest bit, LeadingZeroCount's complement: 31 - LZC(e) is e's highest set bit.
 constexpr std::uint32_t LANE_TOP_BIT = 31;
 /// T.814 7.3.7: the exponent predictor's E_max is at least 2, so E_max - 1 is at least 1.
-constexpr std::uint32_t EMAX_MIN = 2;
 /// T.814 7.3.8: a sample's magnitude is (v + 2) shifted, its MagSgn value biased by 2.
 constexpr std::uint32_t MAGNITUDE_BIAS = 2;
 /// T.814 7.3.6, the first quad row: a first prefix whose value passes this makes the second quad's u 1 plus one bit, and a
@@ -76,7 +75,6 @@ constexpr std::uint32_t READER_BITS = 32, SCUP_BYTES = 2;
 constexpr std::int64_t  READ_WORD_BYTES = 4;
 /// rho's bits of a quad's right samples (2 and 3) and of its bottom samples (1 and 3), cleared where they lie outside
 /// the block, and its whole field.
-constexpr std::uint32_t RHO_RIGHT = 0xCu << VLC_RHO_SHIFT, RHO_BOTTOM = 0xAu << VLC_RHO_SHIFT, RHO_ALL = 0xFu << VLC_RHO_SHIFT;
 /// One quad row for magsgn_row. Each array it reads is readable, and each it writes writable, to `count` rounded up
 /// to whole vectors of MAGSGN_LANES_MAX lanes, and the above arrays one entry before and after.
 struct RowJob {
@@ -334,7 +332,6 @@ inline std::uint64_t load_le64 (const std::uint8_t* bytes) noexcept
 /// The longest cleanup segment a packet header can give (T.800 B.10.7.2 with T.814's 16-bit Lcup).
 constexpr std::size_t SEGMENT_BYTES_MAX = 65535;
 /// The bytes of 1s after the destuffed MagSgn bitstream, and the most bytes one read takes from a bit position.
-constexpr std::uint32_t MAGSGN_PADDING = 24, MAGSGN_READ_BYTES = 8;
 /// The MagSgn bitstream (T.814 7.3.2) with its stuffing taken out: forward, least significant bit first, after a
 /// byte 0xFF the next giving its 7 low bits, 1s past its end. Laid out flat so that a sample's bits are read at
 /// their absolute bit position, each quad's four independently, as OpenJPH's AVX2 decoder reads them.
@@ -444,8 +441,6 @@ struct Mel {
 /// The bits a decoded run takes in Mel::runs: a run is at most 2 (2^5 - 1) + 1 = 63.
 constexpr std::uint32_t MEL_RUN_BITS = 7;
 /// MEL_E for each state k (T.814 Table 2).
-constexpr std::uint32_t MEL_STATE_MAX = 12;
-constexpr std::array<std::uint32_t, MEL_STATE_MAX + 1> MEL_EXPONENTS {0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5};
 
 inline void mel_fill (Mel& mel) noexcept
 {

@@ -475,8 +475,8 @@ Result record_inverse_53 (Device& device, const typename Device::Pipeline& pipel
                       " bytes, below the " + std::to_string(needed) + " the planes need");
     for (std::uint32_t level = buffers.levels; level >= 1; --level) {
         // Level k's region: the plane's at 2^(k-1) times coarser sampling.
-        const SIMD::ResolutionRange across = SIMD::resolution_range(buffers.x0, std::uint64_t{buffers.x0} + buffers.width, level - 1);
-        const SIMD::ResolutionRange down = SIMD::resolution_range(buffers.y0, std::uint64_t{buffers.y0} + buffers.height, level - 1);
+        const SIMD::Detail::ResolutionRange across = SIMD::Detail::resolution_range(buffers.x0, std::uint64_t{buffers.x0} + buffers.width, level - 1);
+        const SIMD::Detail::ResolutionRange down = SIMD::Detail::resolution_range(buffers.y0, std::uint64_t{buffers.y0} + buffers.height, level - 1);
         const auto width = static_cast<std::uint32_t>(across.end - across.first), height = static_cast<std::uint32_t>(down.end - down.first);
         if (width == 0 || height == 0) continue;
         const std::uint32_t groups = (width * height + Shaders::INVERSE_53_WORKGROUP - 1) / Shaders::INVERSE_53_WORKGROUP;

@@ -40,9 +40,13 @@ flowchart LR
    ctest. The dependencies are fetched at their pins (rule 6), as no cell has them installed. The Linux cells also run
    the GPU stages' shaders against their oracles (RTM Device_07), with `-DIRIS_HTJ2K_TEST_VULKAN=ON`, on Mesa's software
    Vulkan driver, lavapipe, and Vulkan's loader, installed from the runner's package index (`mesa-vulkan-drivers`,
-   `libvulkan1`, Ubuntu 24.04's Mesa 25.2); the macOS and Windows cells have no software driver installed and run the
-   rest. Every cell runs the lossless round trip (RTM RoundTrip_01, RoundTrip_02): frames encoded by OpenJPH, the J2K
-   chain's by OpenJPEG first, decoded by OpenJPEG and by every Highway target the cell built.
+   `libvulkan1`, Ubuntu 24.04's Mesa 25.2). The macOS and Windows cells run the rest, the
+   shaders' tests excepted: their runner images carry no Vulkan driver, Mesa publishes no Windows build of lavapipe for a
+   package index to install, and macOS would need MoltenVK and the Vulkan SDK set up on its runner, which is not done
+   yet. Every cell compiles the shaders with the same pinned slangc release, so the SPIR-V the Linux cells run is
+   the SPIR-V every platform's build carries. Every cell runs the lossless round trip (RTM RoundTrip_01, RoundTrip_02):
+   frames encoded by OpenJPH, the J2K chain's by OpenJPEG first, decoded by OpenJPEG and by every SIMD target the cell
+   built.
 4. **A `run:` step calls CMake**, and its logic lives in CMake or a `cmake -P` script under `cmake/`, which runs
    the same on every operating system's shell and locally. The `workflow-rules` job runs
    `check_runner_labels.cmake` and `check_review_configuration.cmake` (RTM Pipeline_01). The steps that remain

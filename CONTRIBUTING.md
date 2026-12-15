@@ -93,8 +93,8 @@ cmake -P cmake/check_review_configuration.cmake
     below a divider. Neither it nor the generated headers include a Vulkan header, and the library holds no Vulkan code:
     the consumer supplies the device. The tests alone hold one (rule 16).
 16. **The tests run the shaders on a device of their own** (decided 2026-12-15 by the maintainer, DeviceQuestion_8's
-    amendment). `tests/vulkan_test_device.hpp` is a Vulkan compute device in the shape of the Vulkan tutorials' compute
-    example, kept only as far as the tests need: one queue, host-visible buffers, a submission waited on. The GPU stages'
+    amendment). `tests/vulkan_test_device.hpp` is the plainest Vulkan compute device the stages' concepts admit, written
+    for these tests from the Vulkan specification and kept only as far as they need: one queue, host-visible buffers, a submission waited on. The GPU stages'
     tests run each shader on it against the oracle its CPU kernel is held to, on Mesa's software driver on the Linux CI
     cells and on a GPU where one is present (PIPELINE.md, rule 3). It is no model for a consumer's device, and nothing
     outside `tests/` includes it.

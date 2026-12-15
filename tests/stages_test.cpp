@@ -23,6 +23,7 @@
 #include "IrisHtj2k.hpp"
 #include "IrisHtj2kDevice.hpp"
 #include "codestream_builder.hpp"
+#include "decode_checks.hpp"
 
 using namespace Iris::Htj2k;
 
@@ -67,7 +68,7 @@ Recorder::Pipeline made (Recorder& device, Make&& make)
     return *pipeline;
 }
 
-bool contains (const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+using DecodeChecks::contains;
 
 /// A batch of two 240 x 240 frames, as take_frames lays them out.
 FrameBatchLayout two_frames (const Bytes& first, const Bytes& second)

@@ -6,7 +6,7 @@
  * RTM Device_07
  *
  * The library holds no device: the consumer supplies one (DeviceQuestion_8). This one is the tests' own, the plainest
- * compute device the stages' concepts admit, in the shape of the Vulkan tutorials' compute example: one instance, the
+ * compute device the stages' concepts admit, written for these tests from the Vulkan specification: one instance, the
  * first device with a compute queue (a discrete GPU first), one queue, one command buffer, every buffer in host-visible
  * coherent memory and mapped for its life, a descriptor set a dispatch, a full memory barrier after each dispatch, and a
  * submission that is waited on. It is maintained only as far as the tests need, and is no model for a consumer's device:
@@ -492,7 +492,8 @@ private:
         allocate.pSetLayouts = &layout;
         if (!context.pools.empty()) {
             allocate.descriptorPool = context.pools.back();
-            if (vkAllocateDescriptorSets(context.device, &allocate, &set) == VK_SUCCESS) return Result::success();
+            const VkResult from_last = vkAllocateDescriptorSets(context.device, &allocate, &set);
+            if (from_last == VK_SUCCESS) return Result::success();   // else the last pool is full: a new one below
         }
         const VkDescriptorPoolSize size {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, SETS_A_POOL * Iris::Htj2k::BUFFERS_MAX};
         auto pool = Detail::make<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);

@@ -50,6 +50,8 @@ constexpr std::uint16_t SOC = 0xFF4F, CAP = 0xFF50, SIZ = 0xFF51, COD = 0xFF52, 
                         POC = 0xFF5F, PPM = 0xFF60, CRG = 0xFF63, COM = 0xFF64, SOT = 0xFF90,
                         SOP = 0xFF91, EPH = 0xFF92, SOD = 0xFF93, EOC = 0xFFD9;
 constexpr std::uint32_t BYTE_BITS    = 8;
+/// The most bytes a codestream may hold: a code block's segment is kept at a 32-bit offset into it.
+constexpr std::uint64_t CODESTREAM_BYTES_MAX = std::numeric_limits<std::uint32_t>::max();
 constexpr std::uint32_t MARKER_BYTES = 2;   // a marker's code, and a marker segment's length field, which counts itself
 constexpr int           MARKER_BITS = 16, NIBBLE_BITS = 4;
 constexpr std::uint32_t NIBBLE_MASK = 0xF;
@@ -246,8 +248,8 @@ Result check_precincts (const Header& header)
 {
     for (std::uint32_t r = 0; r <= header.levels; ++r) {
         const std::uint32_t ppx = header.precincts[r] & PRECINCT_EXPONENT_MASK, ppy = header.precincts[r] >> PRECINCT_EXPONENT_BITS;
-        const SIMD::ResolutionRange columns = SIMD::resolution_range(header.x0, header.x1, header.levels - r);
-        const SIMD::ResolutionRange rows    = SIMD::resolution_range(header.y0, header.y1, header.levels - r);
+        const SIMD::Detail::ResolutionRange columns = SIMD::Detail::resolution_range(header.x0, header.x1, header.levels - r);
+        const SIMD::Detail::ResolutionRange rows    = SIMD::Detail::resolution_range(header.y0, header.y1, header.levels - r);
         const auto rx0 = static_cast<std::int64_t>(columns.first), rx1 = static_cast<std::int64_t>(columns.end);
         const auto ry0 = static_cast<std::int64_t>(rows.first), ry1 = static_cast<std::int64_t>(rows.end);
         const std::int64_t across = ceil_div(rx1, std::int64_t{1} << ppx) - floor_div(rx0, std::int64_t{1} << ppx);
@@ -263,6 +265,12 @@ Result check_precincts (const Header& header)
 /// The main header up to the first SOT, its fields checked against T.800's limits and the subset decoded.
 Result read_header (std::span<const std::uint8_t> codestream, Header& header)
 {
+    // A code block's segment is kept at a 32-bit offset into the tile's data, on the CPU and on the GPU, so a codestream
+    // those offsets cannot address is refused before any is kept.
+    if (std::uint64_t {codestream.size()} > CODESTREAM_BYTES_MAX) {
+        return refuse("a codestream of " + std::to_string(codestream.size()) + " bytes, past the " + std::to_string(CODESTREAM_BYTES_MAX) +
+                      " a code block's 32-bit offset addresses");
+    }
     Bytes bytes {codestream};
     if (!bytes.has(MARKER_BYTES)) return refuse("no SOC marker in its " + std::to_string(codestream.size()) + " bytes");
     const std::uint32_t first = bytes.u16();
@@ -479,8 +487,8 @@ Result lay_out (const Header& header, Scratch& scratch)
         const std::uint32_t level = r == 0 ? levels : levels - r + 1;   // n_b
         const std::int64_t band_scale = std::int64_t{1} << level, half = band_scale / 2;
         // The low samples' count at this level, where the high bands' samples start in the plane.
-        const SIMD::ResolutionRange low_columns = SIMD::resolution_range(header.x0, header.x1, level);
-        const SIMD::ResolutionRange low_rows    = SIMD::resolution_range(header.y0, header.y1, level);
+        const SIMD::Detail::ResolutionRange low_columns = SIMD::Detail::resolution_range(header.x0, header.x1, level);
+        const SIMD::Detail::ResolutionRange low_rows    = SIMD::Detail::resolution_range(header.y0, header.y1, level);
         const auto low_across = static_cast<std::uint32_t>(low_columns.end - low_columns.first);
         const auto low_down = static_cast<std::uint32_t>(low_rows.end - low_rows.first);
         const std::uint32_t first_kind = r == 0 ? BAND_LL : BAND_HL, last_kind = r == 0 ? BAND_LL : BAND_HH;

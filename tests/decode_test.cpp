@@ -26,20 +26,11 @@
 #include "codestream_builder.hpp"
 #include "../src/IrisHtj2kBlock.hpp"
 #include "../src/IrisHtj2kFrame.hpp"
+#include "decode_checks.hpp"
 
 namespace {
-/// The frame decoded, or the refusal's message.
-std::string decode (const Bytes& codestream, Bytes& pixels, std::uint32_t channels = 3)
-{
-    Iris::Htj2k::FrameInfo info;
-    const Iris::Result read = Iris::Htj2k::read_frame_info(codestream, info);
-    if (read.failed()) return read.message;
-    pixels.assign(std::size_t{info.width} * info.height * channels, 0);
-    const Iris::Result decoded = Iris::Htj2k::decode_frame(codestream, pixels, channels);
-    return decoded.failed() ? decoded.message : std::string();
-}
-
-bool contains (const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+using DecodeChecks::contains;
+using DecodeChecks::decode;
 
 /// The SOT and SOD markers' bytes (T.800 Table A.2), to find them in a built codestream.
 constexpr std::array<std::uint8_t, 2> SOT_MARKER {0xFF, 0x90}, SOD_MARKER {0xFF, 0x93};
