@@ -11,7 +11,7 @@
  *
  * Ported from OpenJPH (https://github.com/aous72/OpenJPH, src/core/coding/table0.h and table1.h at commit
  * 27f647d8ef494a95cfa03669a7ef93821f59112d), which transcribes them from T.814, under its BSD 2-Clause
- * licence (CONTRIBUTING.md rule 5), whose notice follows:
+ * license (CONTRIBUTING.md rule 5), whose notice follows:
  *
  *   Copyright (c) 2019, Aous Naman
  *   Copyright (c) 2019, Kakadu Software Pty Ltd, Australia

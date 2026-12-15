@@ -2,13 +2,13 @@
  * @file IrisHtj2kDecode.cpp
  * @brief A lossless HTJ2K frame decoded to 8-bit RGB: its codestream's markers (T.800 Annex A), its packets
  * (tier 2, T.800 Annex B with T.814's HT segments), each code block (IrisHtj2kBlock.cpp), then the inverse 5/3
- * wavelet and the inverse reversible colour transform (IrisHtj2kTransforms.cpp).
+ * wavelet and the inverse reversible color transform (IrisHtj2kTransforms.cpp).
  *
  * RTM Codestream_01, Tier2_01, FrameDecode_01
  *
  * The subset decoded is the one whole-slide DICOM frames use, the rest refused by name (ARCHITECTURE.md §2,
  * ScopeQuestion_4): one tile in one tile-part, one quality layer, one precinct a resolution, the reversible 5/3
- * wavelet, three 8-bit unsigned components joined by the reversible colour transform, HT code blocks of a
+ * wavelet, three 8-bit unsigned components joined by the reversible color transform, HT code blocks of a
  * cleanup pass alone, any number of decomposition levels, any progression order, SOP and EPH markers or none.
  *
  * Each code block is decoded straight into its band's place in its component's plane, in the layout
@@ -79,7 +79,7 @@ constexpr std::uint8_t  STYLE_HT = 0x40, STYLE_MIXED = 0x80;   // COD's code-blo
 constexpr std::uint32_t SQCD_STYLE = 0x1F, SQCD_GUARD_SHIFT = 5, SPQCD_EXPONENT_SHIFT = 3;
 // COD's progression orders (T.800 Table A.16): LRCP, RLCP and RPCL loop resolutions first, PCRL and CPRL components.
 constexpr std::uint32_t PROGRESSION_PCRL = 3, PROGRESSION_CPRL = 4;
-// The subset this decoder writes: three 8-bit components joined by the reversible colour transform (COD's MCT 1).
+// The subset this decoder writes: three 8-bit components joined by the reversible color transform (COD's MCT 1).
 constexpr std::uint32_t COMPONENTS = 3, DEPTH_DECODED = 8, MCT_REVERSIBLE = 1;
 constexpr std::uint32_t BANDS_A_LEVEL   = 3;                                          // HL, LH and HH
 constexpr std::uint32_t RESOLUTIONS_MAX = SIMD::WAVELET_LEVELS_MAX + 1;               // a resolution each level, and the lowest
@@ -725,15 +725,15 @@ Scratch& thread_scratch ()
 }
 
 /// The main header, and the subset this decoder writes: three 8-bit unsigned components joined by the reversible
-/// colour transform.
+/// color transform.
 Result read_decoded_header (std::span<const std::uint8_t> codestream, Header& header)
 {
     const Result read = read_header(codestream, header);
     if (read.failed()) return read;
     if (header.components != COMPONENTS || header.mct != MCT_REVERSIBLE || header.depth != DEPTH_DECODED || header.is_signed)
         return refuse(std::to_string(header.components) + " components of " + std::to_string(header.depth) + " bits" +
-                      (header.is_signed ? ", signed," : "") + (header.mct == MCT_REVERSIBLE ? "" : " without the colour transform") +
-                      "; three 8-bit unsigned components joined by the reversible colour transform are decoded");
+                      (header.is_signed ? ", signed," : "") + (header.mct == MCT_REVERSIBLE ? "" : " without the color transform") +
+                      "; three 8-bit unsigned components joined by the reversible color transform are decoded");
     return Result::success();
 }
 
@@ -786,10 +786,12 @@ Result lay_out_frame (std::span<const std::uint8_t> codestream, const Header& he
     return Result::success();
 }
 
-Result decode (std::span<const std::uint8_t> codestream, std::span<std::uint8_t> pixels, std::uint32_t channels)
+Result decode (std::span<const std::uint8_t> codestream, std::span<std::uint8_t> pixels, SIMD::PixelLayout pixel_layout)
 {
-    if (channels != SIMD::COLOUR_CHANNELS_RGB && channels != SIMD::COLOUR_CHANNELS_RGBA)
-        return refuse(std::to_string(channels) + " channels; 3 (RGB) or 4 (RGBA) are written");
+    const std::uint32_t channels = SIMD::channels_of(pixel_layout);
+    if (pixel_layout != SIMD::PixelLayout::RGB && pixel_layout != SIMD::PixelLayout::RGBA)
+        return refuse(std::to_string(channels) + " channels; " + std::to_string(SIMD::channels_of(SIMD::PixelLayout::RGB)) + " (RGB) or " +
+                      std::to_string(SIMD::channels_of(SIMD::PixelLayout::RGBA)) + " (RGBA) are written");
     // 1. The headers, and the frame's size, counted in 64 bits, against the caller's pixels and the planes' most,
     // before anything sized from SIZ is allocated.
     Header header;
@@ -829,10 +831,10 @@ Result decode (std::span<const std::uint8_t> codestream, std::span<std::uint8_t>
                                             .height = height, .x0 = layout.x0, .y0 = layout.y0}, layout.levels);
         if (read.failed()) return read;
     }
-    // 5. The inverse colour transform and level shift (T.800 G.2.2, G.1.2), into the caller's pixels.
+    // 5. The inverse color transform and level shift (T.800 G.2.2, G.1.2), into the caller's pixels.
     const std::span<const std::int32_t> all(scratch.planes);
-    return SIMD::inverse_reversible_colour(all.subspan(0, samples), all.subspan(samples, samples), all.subspan(2 * samples, samples),
-                                           pixels, channels);
+    return SIMD::inverse_reversible_color(all.subspan(0, samples), all.subspan(samples, samples), all.subspan(2 * samples, samples),
+                                           pixels, pixel_layout);
 }
 
 } // namespace
@@ -870,10 +872,10 @@ Result read_frame_info (std::span<const std::uint8_t> codestream, FrameInfo& inf
     }
 }
 
-Result decode_frame (std::span<const std::uint8_t> codestream, std::span<std::uint8_t> pixels, std::uint32_t channels) noexcept
+Result decode_frame (std::span<const std::uint8_t> codestream, std::span<std::uint8_t> pixels, SIMD::PixelLayout pixel_layout) noexcept
 {
     try {
-        return decode(codestream, pixels, channels);
+        return decode(codestream, pixels, pixel_layout);
     } catch (const std::bad_alloc&) {
         return out_of_memory("its working memory could not be allocated");
     } catch (const std::length_error&) {

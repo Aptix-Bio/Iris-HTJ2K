@@ -101,4 +101,4 @@ flowchart LR
     read-only through Iris-Headers' `Iris::Memory` (its source compiled into the test, as Iris-Slide compiles it): each JPEG
     2000 lossless frame decoded by OpenJPEG, transcoded to HTJ2K by OpenJPH and decoded by every SIMD target built,
     equal to its JPEG 2000 pixels. No CI cell builds them, and no slide is committed or hosted for them; their test is
-    labelled `integration`, so `ctest -LE integration` leaves it out of a run that has no slide.
+    labeled `integration`, so `ctest -LE integration` leaves it out of a run that has no slide.

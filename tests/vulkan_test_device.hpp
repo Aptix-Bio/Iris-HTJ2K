@@ -55,7 +55,7 @@ constexpr std::uint32_t SETS_A_POOL = 256;
 
 namespace Detail {
 
-/// A Vulkan structure value-initialised, its type set: every other member zero or null.
+/// A Vulkan structure value-initialized, its type set: every other member zero or null.
 template <class Info>
     requires requires(Info info) { info.sType = VkStructureType {}; }
 [[nodiscard]] Info make (VkStructureType type) noexcept

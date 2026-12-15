@@ -8,7 +8,7 @@
  * The one source that includes OpenJPEG's header (CONTRIBUTING.md rules 1 and 4). It decodes the round trip's HTJ2K
  * frames beside this library's decoder, a second implementation beside the oracle (the review item
  * Htj2kExactAgainstTheStandard); it encodes the J2K chain's noise frames as JPEG 2000 lossless (Part 1, the 5/3 wavelet
- * and the reversible colour transform), the coding NCI's RMS slides store their frames in, and decodes those frames.
+ * and the reversible color transform), the coding NCI's RMS slides store their frames in, and decodes those frames.
  */
 #include "roundtrip_frames.hpp"
 
@@ -123,7 +123,7 @@ std::string openjpeg_encode (std::span<const std::uint8_t> pixels, std::uint32_t
     opj_set_default_encoder_parameters(&parameters);   // reversible 5/3, one layer, lossless
     parameters.numresolution = static_cast<int>(levels + 1);
     parameters.cblockw_init = parameters.cblockh_init = BLOCK_SIDE;
-    parameters.tcp_mct = 1;                            // the reversible colour transform
+    parameters.tcp_mct = 1;                            // the reversible color transform
     const std::unique_ptr<opj_codec_t, CodecRelease> codec(opj_create_compress(OPJ_CODEC_J2K));
     const std::unique_ptr<opj_stream_t, StreamRelease> stream(opj_stream_create(OPJ_J2K_STREAM_CHUNK_SIZE, OPJ_FALSE));
     if (!codec || !stream) return "OpenJPEG made no stream or codec";

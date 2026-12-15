@@ -22,7 +22,7 @@ cmake -P cmake/check_review_configuration.cmake
 
 ## The codec
 
-1. **One vectorised path.** Every stage is a Highway kernel in `Iris::SIMD`. A CPU without vector units runs the
+1. **One vectorized path.** Every stage is a Highway kernel in `Iris::SIMD`. A CPU without vector units runs the
    same source through Highway's scalar and EMU128 targets, so no hand-written scalar version of a stage exists
    beside its kernel, and no codec library (OpenJPEG, OpenJPH, Kakadu, Grok) is linked into the library.
 2. **Exact against the standard.** Each stage is tested against an oracle written from the ITU-T T.800 or T.814
@@ -35,8 +35,8 @@ cmake -P cmake/check_review_configuration.cmake
    consumer compiles none of Highway's headers and its build flags cannot disagree with the library's. A
    library a test compares against is included by one test source alone. A test reaches Highway's targets through
    `Iris::SIMD` (`simd_targets`, `choose_simd_target`).
-5. **A design ported from another implementation names it and its licence** in the source that ports it, and is
-   under a permissive licence (BSD, MIT, Apache); copyleft code is never read for a port. Patents are avoided
+5. **A design ported from another implementation names it and its license** in the source that ports it, and is
+   under a permissive license (BSD, MIT, Apache); copyleft code is never read for a port. Patents are avoided
    where the design allows: the method followed is the standard's published one.
 
 ## Errors and the interface
@@ -50,11 +50,11 @@ cmake -P cmake/check_review_configuration.cmake
    every argument's contract; helpers are file-local in an anonymous namespace in their source. No GPU API and
    no Highway type appears in it. The GPU stages' header is the device layer's, in `priv/` (rule 15).
 8. **Dependencies are pinned** in `cmake/dependencies.cmake`, by commit or release and SHA-256, under permissive
-   licences, and are found as installed packages first, since a vcpkg port's build may not download.
+   licenses, and are found as installed packages first, since a vcpkg port's build may not download.
 
 ## Tests
 
-9. **New behaviour is shown red first.** A new stage's test is run against a mutated kernel (a division rounding
+9. **New behavior is shown red first.** A new stage's test is run against a mutated kernel (a division rounding
    toward zero in place of the floor, an extension applied at an internal seam, a parity ignored) and shown
    failing before the pull request quotes its green run.
 10. **Every test runs on every CI cell** (PIPELINE.md, rule 3), the shaders' tests on each cell with a Vulkan driver

@@ -1,7 +1,7 @@
 /**
  * @file IrisHtj2kTransforms.cpp
  * @brief The HTJ2K codec's CPU kernels in Highway: the reversible 5/3 wavelet and the reversible
- * colour transform.
+ * color transform.
  *
  * RTM Transform_01, Transform_02
  *
@@ -81,7 +81,7 @@ inline Split split_of (std::size_t n, bool odd) noexcept
 }
 
 /// The predict step over whole vectors: each high-pass sample less the floor of the mean of its
-/// two low-pass neighbours, which are E[k] and E[k + 1] for an even first sample, E[k - 1] and
+/// two low-pass neighbors, which are E[k] and E[k + 1] for an even first sample, E[k - 1] and
 /// E[k] for an odd one. `sign` is -1 forward and +1 inverse.
 template <int Sign>
 inline void predict (std::int32_t* HWY_RESTRICT low, std::int32_t* HWY_RESTRICT high, std::size_t count, bool odd) noexcept
@@ -98,7 +98,7 @@ inline void predict (std::int32_t* HWY_RESTRICT low, std::int32_t* HWY_RESTRICT 
 }
 
 /// The update step over whole vectors: each low-pass sample plus the floor of a quarter of its
-/// two high-pass neighbours and 2, which are H[k - 1] and H[k] for an even first sample, H[k] and
+/// two high-pass neighbors and 2, which are H[k - 1] and H[k] for an even first sample, H[k] and
 /// H[k + 1] for an odd one. `sign` is +1 forward and -1 inverse.
 template <int Sign>
 inline void update (std::int32_t* HWY_RESTRICT low, const std::int32_t* HWY_RESTRICT high, std::size_t count, bool odd) noexcept
@@ -344,16 +344,16 @@ void inverse_53 (const WaveletPlane& plane, std::uint32_t levels, std::int32_t* 
     }
 }
 
-/// One vector of pixels' forward colour transform: `pixels` holds Lanes(D32) whole pixels.
-template <std::uint32_t Channels>
-inline void forward_colour_block (const std::uint8_t* pixels, std::int32_t* y0, std::int32_t* y1, std::int32_t* y2) noexcept
+/// One vector of pixels' forward color transform: `pixels` holds Lanes(D32) whole pixels.
+template <PixelLayout Layout>
+inline void forward_color_block (const std::uint8_t* pixels, std::int32_t* y0, std::int32_t* y1, std::int32_t* y2) noexcept
 {
     const D32 d;
     const D8 d8;
     hn::Vec<D8> r8, g8, b8, a8;
-    if constexpr (Channels == COLOUR_CHANNELS_RGBA) hn::LoadInterleaved4(d8, pixels, r8, g8, b8, a8);
+    if constexpr (Layout == PixelLayout::RGBA) hn::LoadInterleaved4(d8, pixels, r8, g8, b8, a8);
     else hn::LoadInterleaved3(d8, pixels, r8, g8, b8);
-    const auto shift = hn::Set(d, COLOUR_LEVEL_SHIFT);
+    const auto shift = hn::Set(d, COLOR_LEVEL_SHIFT);
     const auto r = hn::Sub(hn::PromoteTo(d, r8), shift);
     const auto g = hn::Sub(hn::PromoteTo(d, g8), shift);
     const auto b = hn::Sub(hn::PromoteTo(d, b8), shift);
@@ -362,61 +362,63 @@ inline void forward_colour_block (const std::uint8_t* pixels, std::int32_t* y0, 
     hn::StoreU(hn::Sub(r, g), d, y2);
 }
 
-/// One vector of pixels' inverse colour transform.
-template <std::uint32_t Channels>
-inline void inverse_colour_block (const std::int32_t* y0, const std::int32_t* y1, const std::int32_t* y2, std::uint8_t* pixels) noexcept
+/// One vector of pixels' inverse color transform.
+template <PixelLayout Layout>
+inline void inverse_color_block (const std::int32_t* y0, const std::int32_t* y1, const std::int32_t* y2, std::uint8_t* pixels) noexcept
 {
     const D32 d;
     const D8 d8;
     const auto c0 = hn::LoadU(d, y0), c1 = hn::LoadU(d, y1), c2 = hn::LoadU(d, y2);
     const auto g = hn::Sub(c0, hn::ShiftRight<2>(hn::Add(c1, c2)));
-    const auto shift = hn::Set(d, COLOUR_LEVEL_SHIFT);
+    const auto shift = hn::Set(d, COLOR_LEVEL_SHIFT);
     const auto r8 = hn::DemoteTo(d8, hn::Add(hn::Add(c2, g), shift));   // saturating: held to 0..255
     const auto g8 = hn::DemoteTo(d8, hn::Add(g, shift));
     const auto b8 = hn::DemoteTo(d8, hn::Add(hn::Add(c1, g), shift));
-    if constexpr (Channels == COLOUR_CHANNELS_RGBA) hn::StoreInterleaved4(r8, g8, b8, hn::Set(d8, COLOUR_OPAQUE), d8, pixels);
+    if constexpr (Layout == PixelLayout::RGBA) hn::StoreInterleaved4(r8, g8, b8, hn::Set(d8, COLOR_OPAQUE), d8, pixels);
     else hn::StoreInterleaved3(r8, g8, b8, d8, pixels);
 }
 
 /// Every pixel, a vector at a time; the last partial vector through a zeroed copy.
-template <std::uint32_t Channels>
-void forward_colour (const std::uint8_t* pixels, std::size_t count, std::int32_t* y0, std::int32_t* y1, std::int32_t* y2) noexcept
+template <PixelLayout Layout>
+void forward_color (const std::uint8_t* pixels, std::size_t count, std::int32_t* y0, std::int32_t* y1, std::int32_t* y2) noexcept
 {
+    constexpr std::uint32_t CHANNELS = channels_of(Layout);
     const std::size_t lanes = hn::Lanes(D32()), whole = count - count % lanes;
     for (std::size_t at = 0; at < whole; at += lanes)
-        forward_colour_block<Channels>(pixels + at * Channels, y0 + at, y1 + at, y2 + at);
+        forward_color_block<Layout>(pixels + at * CHANNELS, y0 + at, y1 + at, y2 + at);
     if (whole == count) return;
     const std::size_t rest = count - whole;
-    HWY_ALIGN std::uint8_t in[hn::MaxLanes(D32()) * Channels] = {};
+    HWY_ALIGN std::uint8_t in[hn::MaxLanes(D32()) * CHANNELS] = {};
     HWY_ALIGN std::int32_t out[3][hn::MaxLanes(D32())] = {};
-    std::memcpy(in, pixels + whole * Channels, rest * Channels);
-    forward_colour_block<Channels>(in, out[0], out[1], out[2]);
+    std::memcpy(in, pixels + whole * CHANNELS, rest * CHANNELS);
+    forward_color_block<Layout>(in, out[0], out[1], out[2]);
     std::memcpy(y0 + whole, out[0], rest * sizeof(std::int32_t));
     std::memcpy(y1 + whole, out[1], rest * sizeof(std::int32_t));
     std::memcpy(y2 + whole, out[2], rest * sizeof(std::int32_t));
 }
 
-template <std::uint32_t Channels>
-void inverse_colour (const std::int32_t* y0, const std::int32_t* y1, const std::int32_t* y2, std::uint8_t* pixels, std::size_t count) noexcept
+template <PixelLayout Layout>
+void inverse_color (const std::int32_t* y0, const std::int32_t* y1, const std::int32_t* y2, std::uint8_t* pixels, std::size_t count) noexcept
 {
+    constexpr std::uint32_t CHANNELS = channels_of(Layout);
     const std::size_t lanes = hn::Lanes(D32()), whole = count - count % lanes;
     for (std::size_t at = 0; at < whole; at += lanes)
-        inverse_colour_block<Channels>(y0 + at, y1 + at, y2 + at, pixels + at * Channels);
+        inverse_color_block<Layout>(y0 + at, y1 + at, y2 + at, pixels + at * CHANNELS);
     if (whole == count) return;
     const std::size_t rest = count - whole;
     HWY_ALIGN std::int32_t in[3][hn::MaxLanes(D32())] = {};
-    HWY_ALIGN std::uint8_t out[hn::MaxLanes(D32()) * Channels] = {};
+    HWY_ALIGN std::uint8_t out[hn::MaxLanes(D32()) * CHANNELS] = {};
     std::memcpy(in[0], y0 + whole, rest * sizeof(std::int32_t));
     std::memcpy(in[1], y1 + whole, rest * sizeof(std::int32_t));
     std::memcpy(in[2], y2 + whole, rest * sizeof(std::int32_t));
-    inverse_colour_block<Channels>(in[0], in[1], in[2], out);
-    std::memcpy(pixels + whole * Channels, out, rest * Channels);
+    inverse_color_block<Layout>(in[0], in[1], in[2], out);
+    std::memcpy(pixels + whole * CHANNELS, out, rest * CHANNELS);
 }
 
-void forward_colour_rgb (const std::uint8_t* p, std::size_t n, std::int32_t* a, std::int32_t* b, std::int32_t* c) { forward_colour<COLOUR_CHANNELS_RGB>(p, n, a, b, c); }
-void forward_colour_rgba (const std::uint8_t* p, std::size_t n, std::int32_t* a, std::int32_t* b, std::int32_t* c) { forward_colour<COLOUR_CHANNELS_RGBA>(p, n, a, b, c); }
-void inverse_colour_rgb (const std::int32_t* a, const std::int32_t* b, const std::int32_t* c, std::uint8_t* p, std::size_t n) { inverse_colour<COLOUR_CHANNELS_RGB>(a, b, c, p, n); }
-void inverse_colour_rgba (const std::int32_t* a, const std::int32_t* b, const std::int32_t* c, std::uint8_t* p, std::size_t n) { inverse_colour<COLOUR_CHANNELS_RGBA>(a, b, c, p, n); }
+void forward_color_rgb (const std::uint8_t* p, std::size_t n, std::int32_t* a, std::int32_t* b, std::int32_t* c) { forward_color<PixelLayout::RGB>(p, n, a, b, c); }
+void forward_color_rgba (const std::uint8_t* p, std::size_t n, std::int32_t* a, std::int32_t* b, std::int32_t* c) { forward_color<PixelLayout::RGBA>(p, n, a, b, c); }
+void inverse_color_rgb (const std::int32_t* a, const std::int32_t* b, const std::int32_t* c, std::uint8_t* p, std::size_t n) { inverse_color<PixelLayout::RGB>(a, b, c, p, n); }
+void inverse_color_rgba (const std::int32_t* a, const std::int32_t* b, const std::int32_t* c, std::uint8_t* p, std::size_t n) { inverse_color<PixelLayout::RGBA>(a, b, c, p, n); }
 std::size_t scratch_values (std::size_t width, std::size_t height) { return stack_values(width, height); }
 
 } // namespace
@@ -430,10 +432,10 @@ namespace Iris {
 namespace SIMD {
 HWY_EXPORT(forward_53);
 HWY_EXPORT(inverse_53);
-HWY_EXPORT(forward_colour_rgb);
-HWY_EXPORT(forward_colour_rgba);
-HWY_EXPORT(inverse_colour_rgb);
-HWY_EXPORT(inverse_colour_rgba);
+HWY_EXPORT(forward_color_rgb);
+HWY_EXPORT(forward_color_rgba);
+HWY_EXPORT(inverse_color_rgb);
+HWY_EXPORT(inverse_color_rgba);
 HWY_EXPORT(scratch_values);
 namespace {
 Result refused (const std::string& message) noexcept
@@ -469,17 +471,18 @@ Result with_scratch (const WaveletPlane& plane, std::uint32_t levels, Transform&
     return Result::success();
 }
 
-/// The colour transform's arguments checked; the pixel count through `count`.
-Result check_colour (std::size_t bytes, std::uint32_t channels, std::size_t components, std::size_t& count) noexcept
+/// The color transform's arguments checked; the pixel count through `count`.
+Result check_color (std::size_t bytes, PixelLayout layout, std::size_t components, std::size_t& count) noexcept
 {
-    if (channels != COLOUR_CHANNELS_RGB && channels != COLOUR_CHANNELS_RGBA)
-        return refused("a colour transform of " + std::to_string(channels) + " channels; " + std::to_string(COLOUR_CHANNELS_RGB) +
-                       " or " + std::to_string(COLOUR_CHANNELS_RGBA));
+    const std::uint32_t channels = channels_of(layout);
+    if (layout != PixelLayout::RGB && layout != PixelLayout::RGBA)
+        return refused("a color transform of " + std::to_string(channels) + " channels; " + std::to_string(channels_of(PixelLayout::RGB)) +
+                       " (RGB) or " + std::to_string(channels_of(PixelLayout::RGBA)) + " (RGBA)");
     if (bytes % channels != 0)
         return refused(std::to_string(bytes) + " bytes are not whole pixels of " + std::to_string(channels) + " channels");
     count = bytes / channels;
     if (components < count)
-        return refused("a colour component of " + std::to_string(components) + " values for " + std::to_string(count) + " pixels");
+        return refused("a color component of " + std::to_string(components) + " values for " + std::to_string(count) + " pixels");
     return Result::success();
 }
 } // namespace
@@ -501,26 +504,26 @@ Result inverse_reversible_53 (const WaveletPlane& plane, std::uint32_t levels) n
 }
 
 // RTM Transform_02
-Result forward_reversible_colour (std::span<const std::uint8_t> pixels, std::uint32_t channels, std::span<std::int32_t> y0,
-                                  std::span<std::int32_t> y1, std::span<std::int32_t> y2) noexcept
+Result forward_reversible_color (std::span<const std::uint8_t> pixels, PixelLayout layout, std::span<std::int32_t> y0,
+                                 std::span<std::int32_t> y1, std::span<std::int32_t> y2) noexcept
 {
     std::size_t count = 0;
-    const Result checked = check_colour(pixels.size(), channels, std::min({y0.size(), y1.size(), y2.size()}), count);
+    const Result checked = check_color(pixels.size(), layout, std::min({y0.size(), y1.size(), y2.size()}), count);
     if (checked.failed()) return checked;
-    if (channels == COLOUR_CHANNELS_RGBA) HWY_DYNAMIC_DISPATCH(forward_colour_rgba)(pixels.data(), count, y0.data(), y1.data(), y2.data());
-    else HWY_DYNAMIC_DISPATCH(forward_colour_rgb)(pixels.data(), count, y0.data(), y1.data(), y2.data());
+    if (layout == PixelLayout::RGBA) HWY_DYNAMIC_DISPATCH(forward_color_rgba)(pixels.data(), count, y0.data(), y1.data(), y2.data());
+    else HWY_DYNAMIC_DISPATCH(forward_color_rgb)(pixels.data(), count, y0.data(), y1.data(), y2.data());
     return Result::success();
 }
 
 // RTM Transform_02
-Result inverse_reversible_colour (std::span<const std::int32_t> y0, std::span<const std::int32_t> y1,
-                                  std::span<const std::int32_t> y2, std::span<std::uint8_t> pixels, std::uint32_t channels) noexcept
+Result inverse_reversible_color (std::span<const std::int32_t> y0, std::span<const std::int32_t> y1,
+                                 std::span<const std::int32_t> y2, std::span<std::uint8_t> pixels, PixelLayout layout) noexcept
 {
     std::size_t count = 0;
-    const Result checked = check_colour(pixels.size(), channels, std::min({y0.size(), y1.size(), y2.size()}), count);
+    const Result checked = check_color(pixels.size(), layout, std::min({y0.size(), y1.size(), y2.size()}), count);
     if (checked.failed()) return checked;
-    if (channels == COLOUR_CHANNELS_RGBA) HWY_DYNAMIC_DISPATCH(inverse_colour_rgba)(y0.data(), y1.data(), y2.data(), pixels.data(), count);
-    else HWY_DYNAMIC_DISPATCH(inverse_colour_rgb)(y0.data(), y1.data(), y2.data(), pixels.data(), count);
+    if (layout == PixelLayout::RGBA) HWY_DYNAMIC_DISPATCH(inverse_color_rgba)(y0.data(), y1.data(), y2.data(), pixels.data(), count);
+    else HWY_DYNAMIC_DISPATCH(inverse_color_rgb)(y0.data(), y1.data(), y2.data(), pixels.data(), count);
     return Result::success();
 }
 } // namespace SIMD

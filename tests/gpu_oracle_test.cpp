@@ -5,7 +5,7 @@
  * RTM Device_02, Device_03, Device_04, Device_06, Device_07, RoundTrip_01, RoundTrip_02
  *
  * Each stage is held to an oracle, and none to the CPU kernel it mirrors (the review item Htj2kExactAgainstTheStandard):
- * the inverse colour stage to T.800 G.1.2 and G.2.1 over every pixel it writes, the inverse 5/3 stage to F.3.7 and F.4.8
+ * the inverse color stage to T.800 G.1.2 and G.2.1 over every pixel it writes, the inverse 5/3 stage to F.3.7 and F.4.8
  * (t800_oracle.hpp, the CPU kernels' oracle too), and the HT cleanup stage, with the other two behind it, to the images
  * the round trip's frames were encoded from (roundtrip_frames.hpp): a lossless frame decoded by any right decoder equals
  * its image. The device (vulkan_test_device.hpp) is Mesa's lavapipe on the Linux CI cells and a machine's GPU where it
@@ -85,12 +85,12 @@ TEST_CASE("The tests' Vulkan device opens, offers the stages' operations and mak
     CHECK(device.validation_errors() == 0);
 }
 
-TEST_CASE("The inverse colour stage on the GPU equals T.800's G.1.2 and G.2.1 at every pixel count", "[Device_02][Device_07]")
+TEST_CASE("The inverse color stage on the GPU equals T.800's G.1.2 and G.2.1 at every pixel count", "[Device_02][Device_07]")
 {
     Device& device = test_device();
     INFO("device " << device.name());
     std::optional<Device::Pipeline> pipeline;
-    REQUIRE(make_inverse_colour(device, pipeline).succeeded());
+    REQUIRE(make_inverse_color(device, pipeline).succeeded());
     std::mt19937 draw(SEED);
     std::uniform_int_distribution<int> sample(0, 255);
     // Below, at and past a workgroup's pixels, a partial invocation, and past one dispatch's x groups of a workgroup.
@@ -101,18 +101,18 @@ TEST_CASE("The inverse colour stage on the GPU equals T.800's G.1.2 and G.2.1 at
         std::vector<std::int32_t> y0(pixels), y1(pixels), y2(pixels);
         for (std::uint32_t at = 0; at < pixels; ++at) {
             std::int32_t y[3];
-            T800Oracle::oracle_colour(image[at * RGB], image[at * RGB + 1], image[at * RGB + 2], y);
+            T800Oracle::oracle_color(image[at * RGB], image[at * RGB + 1], image[at * RGB + 2], y);
             y0[at] = y[0];
             y1[at] = y[1];
             y2[at] = y[2];
         }
         const auto b0 = buffer_of<std::int32_t>(device, y0), b1 = buffer_of<std::int32_t>(device, y1), b2 = buffer_of<std::int32_t>(device, y2);
         std::optional<Device::Buffer> rgb;
-        REQUIRE(device.create_buffer(BufferDesc {.bytes = static_cast<std::uint32_t>(inverse_colour_rgb_bytes(pixels))}, rgb).succeeded());
-        REQUIRE(record_inverse_colour(device, *pipeline, ColourBuffers<Device> {*b0, *b1, *b2, *rgb, pixels}).succeeded());
+        REQUIRE(device.create_buffer(BufferDesc {.bytes = static_cast<std::uint32_t>(inverse_color_rgb_bytes(pixels))}, rgb).succeeded());
+        REQUIRE(record_inverse_color(device, *pipeline, ColorBuffers<Device> {*b0, *b1, *b2, *rgb, pixels}).succeeded());
         REQUIRE(device.run().succeeded());
         const std::vector<std::uint8_t> decoded = read_values<std::uint8_t>(device, *rgb, image.size());
-        CHECK(RoundTrip::first_difference(decoded, image, pixels, RGB) == "");
+        CHECK(RoundTrip::first_difference(decoded, image, pixels, Iris::SIMD::PixelLayout::RGB) == "");
     }
     INFO(device.last_validation_error());
     CHECK(device.validation_errors() == 0);
@@ -135,7 +135,7 @@ TEST_CASE("The inverse 5/3 stage on the GPU returns T.800's forward subbands to 
     CHECK(device.validation_errors() == 0);
 }
 
-TEST_CASE("Every synthetic round-trip frame decodes on the GPU, through the HT cleanup, inverse 5/3 and colour stages, to its image",
+TEST_CASE("Every synthetic round-trip frame decodes on the GPU, through the HT cleanup, inverse 5/3 and color stages, to its image",
           "[Device_03][Device_06][Device_07][RoundTrip_01]")
 {
     Device& device = test_device();

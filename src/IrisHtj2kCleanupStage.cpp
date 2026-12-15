@@ -155,7 +155,7 @@ bool take_frame (FrameBatchLayout& batch, std::span<const std::uint8_t> codestre
     const std::uint64_t codestreams = std::uint64_t {batch.codestream_bytes} + codestream.size() + CODESTREAM_PAD + WORD_BYTES;
     const std::uint64_t pixels = (batch.taken.size() + 1) * std::uint64_t {batch.width} * batch.height;
     if (codestream.empty() || planes > std::min(plane_bytes_max, BYTES_MAX) || codestreams > BYTES_MAX ||
-        inverse_colour_rgb_bytes(pixels) > BYTES_MAX)
+        inverse_color_rgb_bytes(pixels) > BYTES_MAX)
         return false;
     const std::size_t blocks_before = batch.blocks.size();
     CleanupFrame layout {};
@@ -213,7 +213,7 @@ Result frame_buffer_sizes (const FrameBatchLayout& batch, FrameBufferSizes& size
     const std::uint64_t blocks = batch.blocks.size(), pixels = std::uint64_t {batch.taken.size()} * batch.width * batch.height;
     const std::array<std::uint64_t, NAMES.size()> bytes {batch.codestream_bytes, blocks * sizeof(CleanupBlock),
                                                          std::uint64_t {batch.plane_samples} * sizeof(std::int32_t), blocks * WORD_BYTES,
-                                                         inverse_colour_rgb_bytes(pixels)};
+                                                         inverse_color_rgb_bytes(pixels)};
     for (std::size_t at = 0; at < bytes.size(); ++at) {
         if (bytes[at] <= BYTES_MAX) continue;
         return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT,

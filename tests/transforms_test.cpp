@@ -30,9 +30,9 @@
 #include "IrisHtj2k.hpp"
 #include "t800_oracle.hpp"
 
-using Iris::SIMD::COLOUR_CHANNELS_RGB;
-using Iris::SIMD::COLOUR_CHANNELS_RGBA;
-using Iris::SIMD::COLOUR_OPAQUE;
+using Iris::SIMD::channels_of;
+using Iris::SIMD::PixelLayout;
+using Iris::SIMD::COLOR_OPAQUE;
 using namespace T800Oracle;
 
 namespace {
@@ -142,9 +142,10 @@ TEST_CASE("the 5/3 wavelet leaves an empty plane as it is, at any level count", 
 }
 
 namespace {
-/// Every 8-bit triple, one chunk of reds at a time, through `channels` channels.
-void every_triple (std::uint32_t channels)
+/// Every 8-bit triple, one chunk of reds at a time, in `layout`.
+void every_triple (PixelLayout layout)
 {
+    const std::uint32_t channels = channels_of(layout);
     constexpr std::size_t PER_RED = 256 * 256;
     std::vector<std::uint8_t> pixels(PER_RED * channels), back(PER_RED * channels);
     Samples y0(PER_RED), y1(PER_RED), y2(PER_RED);
@@ -154,67 +155,70 @@ void every_triple (std::uint32_t channels)
             pixel[0] = static_cast<std::uint8_t>(r);
             pixel[1] = static_cast<std::uint8_t>(at / 256);
             pixel[2] = static_cast<std::uint8_t>(at % 256);
-            if (channels == COLOUR_CHANNELS_RGBA) pixel[COLOUR_CHANNELS_RGB] = static_cast<std::uint8_t>(at % 7);   // an alpha the transform reads past
+            if (layout == PixelLayout::RGBA) pixel[channels_of(PixelLayout::RGB)] = static_cast<std::uint8_t>(at % 7);   // an alpha the transform reads past
         }
-        REQUIRE(Iris::SIMD::forward_reversible_colour(pixels, channels, y0, y1, y2).succeeded());
+        REQUIRE(Iris::SIMD::forward_reversible_color(pixels, layout, y0, y1, y2).succeeded());
         std::size_t wrong = 0;
         for (std::size_t at = 0; at < PER_RED; ++at) {
             std::int32_t y[3];
-            oracle_colour(r, static_cast<std::int64_t>(at / 256), static_cast<std::int64_t>(at % 256), y);
+            oracle_color(r, static_cast<std::int64_t>(at / 256), static_cast<std::int64_t>(at % 256), y);
             if (y0[at] != y[0] || y1[at] != y[1] || y2[at] != y[2]) ++wrong;
         }
         INFO("red " << r << ", " << channels << " channels");
         REQUIRE(wrong == 0);
-        REQUIRE(Iris::SIMD::inverse_reversible_colour(y0, y1, y2, back, channels).succeeded());
+        REQUIRE(Iris::SIMD::inverse_reversible_color(y0, y1, y2, back, layout).succeeded());
         for (std::size_t at = 0; at < PER_RED; ++at) {
-            for (std::uint32_t c = 0; c < COLOUR_CHANNELS_RGB; ++c) REQUIRE(back[at * channels + c] == pixels[at * channels + c]);
-            if (channels == COLOUR_CHANNELS_RGBA) REQUIRE(back[at * channels + COLOUR_CHANNELS_RGB] == COLOUR_OPAQUE);
+            for (std::uint32_t c = 0; c < channels_of(PixelLayout::RGB); ++c) REQUIRE(back[at * channels + c] == pixels[at * channels + c]);
+            if (layout == PixelLayout::RGBA) REQUIRE(back[at * channels + channels_of(PixelLayout::RGB)] == COLOR_OPAQUE);
         }
     }
 }
 } // namespace
 
-TEST_CASE("the reversible colour transform gives T.800's components for every 8-bit triple and returns it", "[Transform_02]")
+TEST_CASE("the reversible color transform gives T.800's components for every 8-bit triple and returns it", "[Transform_02]")
 {
-    every_triple(COLOUR_CHANNELS_RGB);
-    every_triple(COLOUR_CHANNELS_RGBA);
+    every_triple(PixelLayout::RGB);
+    every_triple(PixelLayout::RGBA);
 }
 
-TEST_CASE("the reversible colour transform's known answer: a floor of a negative quarter", "[Transform_02]")
+TEST_CASE("the reversible color transform's known answer: a floor of a negative quarter", "[Transform_02]")
 {
     const std::vector<std::uint8_t> red {255, 0, 0};
     Samples y0(1), y1(1), y2(1);
-    REQUIRE(Iris::SIMD::forward_reversible_colour(red, COLOUR_CHANNELS_RGB, y0, y1, y2).succeeded());
+    REQUIRE(Iris::SIMD::forward_reversible_color(red, PixelLayout::RGB, y0, y1, y2).succeeded());
     CHECK(y0[0] == -65);   // floor(-257 / 4); rounding toward zero gives -64
     CHECK(y1[0] == 0);
     CHECK(y2[0] == 255);
 }
 
-TEST_CASE("the reversible colour transform handles every pixel count, the last partial vector included", "[Transform_02]")
+TEST_CASE("the reversible color transform handles every pixel count, the last partial vector included", "[Transform_02]")
 {
-    for (const std::uint32_t channels : {COLOUR_CHANNELS_RGB, COLOUR_CHANNELS_RGBA})
+    for (const PixelLayout layout : {PixelLayout::RGB, PixelLayout::RGBA})
         for (std::size_t count = 1; count <= 67; ++count) {
+            const std::uint32_t channels = channels_of(layout);
             std::vector<std::uint8_t> pixels(count * channels), back(count * channels);
             std::mt19937 draw(static_cast<std::uint32_t>(count));
             for (auto& value : pixels) value = static_cast<std::uint8_t>(draw());
-            if (channels == COLOUR_CHANNELS_RGBA)
-                for (std::size_t at = COLOUR_CHANNELS_RGB; at < pixels.size(); at += COLOUR_CHANNELS_RGBA) pixels[at] = COLOUR_OPAQUE;   // what the inverse writes
+            if (layout == PixelLayout::RGBA)
+                for (std::size_t at = channels_of(PixelLayout::RGB); at < pixels.size(); at += channels_of(PixelLayout::RGBA)) pixels[at] = COLOR_OPAQUE;   // what the inverse writes
             Samples y0(count), y1(count), y2(count);
-            REQUIRE(Iris::SIMD::forward_reversible_colour(pixels, channels, y0, y1, y2).succeeded());
-            REQUIRE(Iris::SIMD::inverse_reversible_colour(y0, y1, y2, back, channels).succeeded());
+            REQUIRE(Iris::SIMD::forward_reversible_color(pixels, layout, y0, y1, y2).succeeded());
+            REQUIRE(Iris::SIMD::inverse_reversible_color(y0, y1, y2, back, layout).succeeded());
             INFO(count << " pixels of " << channels << " channels");
             CHECK(back == pixels);
         }
 }
 
-TEST_CASE("the reversible colour transform refuses other channel counts, part pixels and short components", "[Transform_02]")
+TEST_CASE("the reversible color transform refuses other channel counts, part pixels and short components", "[Transform_02]")
 {
     const std::vector<std::uint8_t> six(6);
     Samples two(2), one(1);
-    const Iris::Result channels = Iris::SIMD::forward_reversible_colour(six, COLOUR_CHANNELS_RGB - 1, two, two, two);
+    // A layout no enumerator names, as a value cast from a caller's integer arrives.
+    const auto two_channels = static_cast<PixelLayout>(channels_of(PixelLayout::RGB) - 1);
+    const Iris::Result channels = Iris::SIMD::forward_reversible_color(six, two_channels, two, two, two);
     CHECK(channels.code_as<Iris::HeadersError>() == Iris::HeadersError::SIMD_INVALID_ARGUMENT);
     CHECK(channels.message.find("2 channels") != std::string::npos);
-    CHECK(Iris::SIMD::forward_reversible_colour(six, COLOUR_CHANNELS_RGBA, two, two, two).message.find("6 bytes") != std::string::npos);
+    CHECK(Iris::SIMD::forward_reversible_color(six, PixelLayout::RGBA, two, two, two).message.find("6 bytes") != std::string::npos);
     std::vector<std::uint8_t> out(6);
-    CHECK(Iris::SIMD::inverse_reversible_colour(two, one, two, out, COLOUR_CHANNELS_RGB).message.find("1 values for 2 pixels") != std::string::npos);
+    CHECK(Iris::SIMD::inverse_reversible_color(two, one, two, out, PixelLayout::RGB).message.find("1 values for 2 pixels") != std::string::npos);
 }

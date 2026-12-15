@@ -16,7 +16,7 @@
 // The method, its bit readers, its walk over the quads in pairs, and the CxtVLC and U-VLC tables it reads (built
 // by IrisHtj2kBlock.cpp) follow OpenJPH's scalar decoder (https://github.com/aous72/OpenJPH,
 // src/core/coding/ojph_block_decoder32.cpp and ojph_block_common.cpp at commit
-// 27f647d8ef494a95cfa03669a7ef93821f59112d), ported under its BSD 2-Clause licence (CONTRIBUTING.md rule 5; the
+// 27f647d8ef494a95cfa03669a7ef93821f59112d), ported under its BSD 2-Clause license (CONTRIBUTING.md rule 5; the
 // notice is in IrisHtj2kVlcTables.hpp).
 //
 // Buffers from binding 1 (IrisHtj2kDevice.hpp, FIRST_BUFFER_BINDING); push constants: the block count. WORKGROUP is

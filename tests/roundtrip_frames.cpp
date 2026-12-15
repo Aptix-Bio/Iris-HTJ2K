@@ -10,7 +10,7 @@
  *
  * Each frame's image is synthetic, from a fixed seed, and mixes what the block decoder's paths need: uniform noise
  * (many bit-planes, multi-bit MagSgn, the U-VLC's larger exponents), gradients (small residuals, the exponent
- * predictor), flat runs (empty code blocks, MEL runs) and the extremes 0 and 255 (the colour transform's range).
+ * predictor), flat runs (empty code blocks, MEL runs) and the extremes 0 and 255 (the color transform's range).
  */
 #include "roundtrip_frames.hpp"
 
@@ -47,7 +47,7 @@ constexpr std::uint64_t J2K_CHAIN_SEED = 0x0008'0008'0240'4A32ull;
 
 /// The image's regions, a quarter of its rows each, top to bottom.
 enum class Region : std::uint32_t { NOISE, GRADIENT, FLAT_RUNS, EXTREMES, COUNT };
-/// The flat runs' length in pixels and the level step between them and between channels, primes so that neighbouring
+/// The flat runs' length in pixels and the level step between them and between channels, primes so that neighboring
 /// runs and channels differ; the extremes' checker square, small enough that a code block holds many.
 constexpr std::uint32_t RUN          = 13;
 constexpr std::uint32_t RUN_STEP     = 37;
@@ -108,7 +108,7 @@ std::vector<std::uint8_t> make_image (const Shape& shape, Random& random)
     return pixels;
 }
 
-/// The image `pixels` of `shape` encoded losslessly: the reversible 5/3 wavelet and colour transform, HT code blocks,
+/// The image `pixels` of `shape` encoded losslessly: the reversible 5/3 wavelet and color transform, HT code blocks,
 /// one tile, one layer, one precinct a resolution (OpenJPH's default precinct, 2^15 a side).
 std::vector<std::uint8_t> encode (const Shape& shape, const std::vector<std::uint8_t>& pixels)
 {

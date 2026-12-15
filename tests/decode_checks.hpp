@@ -18,15 +18,15 @@
 
 namespace DecodeChecks {
 
-/// `codestream` decoded into `pixels`, sized from its SIZ at `channels` a pixel: empty where it decodes, else the
-/// refusal's message.
-inline std::string decode (const Bytes& codestream, Bytes& pixels, std::uint32_t channels = Iris::SIMD::COLOUR_CHANNELS_RGB)
+/// `codestream` decoded into `pixels`, sized from its SIZ in `layout`: empty where it decodes, else the refusal's
+/// message.
+inline std::string decode (const Bytes& codestream, Bytes& pixels, Iris::SIMD::PixelLayout layout = Iris::SIMD::PixelLayout::RGB)
 {
     Iris::Htj2k::FrameInfo info;
     const Iris::Result read = Iris::Htj2k::read_frame_info(codestream, info);
     if (read.failed()) return read.message;
-    pixels.assign(std::size_t{info.width} * info.height * channels, 0);
-    const Iris::Result decoded = Iris::Htj2k::decode_frame(codestream, pixels, channels);
+    pixels.assign(std::size_t{info.width} * info.height * Iris::SIMD::channels_of(layout), 0);
+    const Iris::Result decoded = Iris::Htj2k::decode_frame(codestream, pixels, layout);
     return decoded.failed() ? decoded.message : std::string();
 }
 

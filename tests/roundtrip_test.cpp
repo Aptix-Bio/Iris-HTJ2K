@@ -51,23 +51,31 @@ TEST_CASE("The J2K chain's 8 x 8 noise tiles, JPEG 2000 lossless to HTJ2K, decod
     check_every_target(j2k_chain_frames(), false);
 }
 
-TEST_CASE("Iris::SIMD chooses each target it lists, refuses one this CPU does not run naming it, and 0 restores them all",
+TEST_CASE("Iris::SIMD chooses each target it lists, refuses one this CPU does not run naming it, and BEST restores them all",
           "[RoundTrip_01]")
 {
-    std::vector<Iris::SIMD::SimdTarget> targets;
+    using Iris::SIMD::SimdTarget;
+    std::vector<Iris::SIMD::RunnableTarget> targets;
     REQUIRE(Iris::SIMD::simd_targets(targets).succeeded());
     REQUIRE_FALSE(targets.empty());
-    for (const Iris::SIMD::SimdTarget& target : targets) CHECK(Iris::SIMD::choose_simd_target(target.bit).succeeded());
-    // A single bit no listed target has: not compiled here, or not run by this CPU.
-    std::int64_t absent = 1;
-    const auto listed = [&targets](std::int64_t bit) {
-        return std::any_of(targets.begin(), targets.end(), [bit](const Iris::SIMD::SimdTarget& target) { return target.bit == bit; });
+    for (const Iris::SIMD::RunnableTarget& target : targets) CHECK(Iris::SIMD::choose_simd_target(target.target).succeeded());
+    // A named target no CPU runs alongside this one's: Arm's SVE where x86 targets are listed, x86's SSE2 elsewhere.
+    const auto listed = [&targets](SimdTarget wanted) {
+        return std::any_of(targets.begin(), targets.end(),
+                           [wanted](const Iris::SIMD::RunnableTarget& target) { return target.target == wanted; });
     };
-    while (listed(absent)) absent <<= 1;
+    const SimdTarget absent = listed(SimdTarget::SSE2) ? SimdTarget::SVE : SimdTarget::SSE2;
+    REQUIRE_FALSE(listed(absent));
     const Iris::Result refused = Iris::SIMD::choose_simd_target(absent);
     CHECK(refused.failed());
-    CHECK(refused.message.find(std::to_string(absent)) != std::string::npos);
-    std::vector<Iris::SIMD::SimdTarget> again;
+    const std::string absent_name = absent == SimdTarget::SVE ? "SVE" : "SSE2";   // Highway's spelling
+    CHECK(refused.message.find(absent_name + " (bit " + std::to_string(static_cast<std::int64_t>(absent)) + ")") != std::string::npos);
+    // A value no enumerator holds, as a caller's cast integer arrives: refused, its bit named.
+    constexpr std::int64_t UNNAMED_BIT = 1;
+    const Iris::Result unnamed = Iris::SIMD::choose_simd_target(static_cast<SimdTarget>(UNNAMED_BIT));
+    CHECK(unnamed.failed());
+    CHECK(unnamed.message.find("an unnamed target (bit 1)") != std::string::npos);
+    std::vector<Iris::SIMD::RunnableTarget> again;
     REQUIRE(Iris::SIMD::simd_targets(again).succeeded());
     CHECK(again.size() == targets.size());   // the refusal left every target runnable
 }

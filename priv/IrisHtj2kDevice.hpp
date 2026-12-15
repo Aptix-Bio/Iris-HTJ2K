@@ -45,7 +45,7 @@
 #include "IrisHtj2k.hpp"
 #include "IrisHtj2kShaderHtCleanup.hpp"
 #include "IrisHtj2kShaderInverse53.hpp"
-#include "IrisHtj2kShaderInverseColour.hpp"
+#include "IrisHtj2kShaderInverseColor.hpp"
 
 namespace Iris {
 namespace Htj2k {
@@ -131,11 +131,11 @@ concept ComputeDevice = RecordingDevice<Device>
     { device.write_buffer(buffer, std::size_t{}, bytes) } noexcept -> std::same_as<Result>;
 };
 
-/// The buffers of the inverse colour stage: the three components, one int32_t a pixel, and the
+/// The buffers of the inverse color stage: the three components, one int32_t a pixel, and the
 /// interleaved 8-bit RGB pixels it writes, `pixels` of them, packed three bytes a pixel and
 /// padded to a whole word.
 template <DeviceTypes Device>
-struct ColourBuffers {
+struct ColorBuffers {
     const typename Device::Buffer& y0;
     const typename Device::Buffer& y1;
     const typename Device::Buffer& y2;
@@ -151,41 +151,41 @@ struct ColourBuffers {
     std::uint32_t                  y2_offset     = 0;
 };
 
-/// The pixels one workgroup of the inverse colour shader writes, and the most one dispatch covers;
+/// The pixels one workgroup of the inverse color shader writes, and the most one dispatch covers;
 /// the shader's workgroup and pixels an invocation come from its build, in its header.
-constexpr std::uint32_t INVERSE_COLOUR_PIXELS_A_GROUP =
-    Shaders::INVERSE_COLOUR_WORKGROUP * Shaders::INVERSE_COLOUR_PIXELS_AN_INVOCATION;
-constexpr std::uint32_t INVERSE_COLOUR_PIXELS_MAX = INVERSE_COLOUR_PIXELS_A_GROUP * WORKGROUPS_MAX;
-/// The stage's buffers: y0, y1, y2 and rgb (ColourBuffers).
-constexpr std::size_t   INVERSE_COLOUR_BUFFERS    = 4;
-constexpr std::size_t   INVERSE_COLOUR_WORDS      = 5;   ///< the shader's Pass: pixels, frame samples, frame stride, y1 and y2 offsets
-static_assert(Shaders::INVERSE_COLOUR_PIXELS_AN_INVOCATION * SIMD::COLOUR_CHANNELS_RGB % WORD_BYTES == 0,
+constexpr std::uint32_t INVERSE_COLOR_PIXELS_A_GROUP =
+    Shaders::INVERSE_COLOR_WORKGROUP * Shaders::INVERSE_COLOR_PIXELS_AN_INVOCATION;
+constexpr std::uint32_t INVERSE_COLOR_PIXELS_MAX = INVERSE_COLOR_PIXELS_A_GROUP * WORKGROUPS_MAX;
+/// The stage's buffers: y0, y1, y2 and rgb (ColorBuffers).
+constexpr std::size_t   INVERSE_COLOR_BUFFERS    = 4;
+constexpr std::size_t   INVERSE_COLOR_WORDS      = 5;   ///< the shader's Pass: pixels, frame samples, frame stride, y1 and y2 offsets
+static_assert(Shaders::INVERSE_COLOR_PIXELS_AN_INVOCATION * SIMD::channels_of(SIMD::PixelLayout::RGB) % WORD_BYTES == 0,
               "an invocation's pixels fill whole words, so no two invocations write one word");
 
-/// The bytes the inverse colour stage writes for `pixels` pixels: three a pixel, rounded up to a word.
-[[nodiscard]] constexpr std::uint64_t inverse_colour_rgb_bytes (std::uint64_t pixels) noexcept
+/// The bytes the inverse color stage writes for `pixels` pixels: three a pixel, rounded up to a word.
+[[nodiscard]] constexpr std::uint64_t inverse_color_rgb_bytes (std::uint64_t pixels) noexcept
 {
-    return (pixels * SIMD::COLOUR_CHANNELS_RGB + WORD_BYTES - 1) / WORD_BYTES * WORD_BYTES;
+    return (pixels * SIMD::channels_of(SIMD::PixelLayout::RGB) + WORD_BYTES - 1) / WORD_BYTES * WORD_BYTES;
 }
 
-/// The inverse colour stage's pipeline, made once per device.
+/// The inverse color stage's pipeline, made once per device.
 template <RecordingDevice Device>
-[[nodiscard]] Result make_inverse_colour (Device& device, std::optional<typename Device::Pipeline>& pipeline) noexcept;
+[[nodiscard]] Result make_inverse_color (Device& device, std::optional<typename Device::Pipeline>& pipeline) noexcept;
 
 /**
- * @brief Records the reversible colour transform's inverse with the inverse level shift
- * (T.800 G.2.2 and G.1.2), the GPU form of Iris::SIMD::inverse_reversible_colour with three
+ * @brief Records the reversible color transform's inverse with the inverse level shift
+ * (T.800 G.2.2 and G.1.2), the GPU form of Iris::SIMD::inverse_reversible_color with three
  * channels, which it equals byte for byte.
  *
- * @param device The device recording it. @param pipeline From make_inverse_colour on `device`.
+ * @param device The device recording it. @param pipeline From make_inverse_color on `device`.
  * @param buffers Made by `device`. Each component holds every sample its pixels read (`pixels` int32_t values for
  * one frame; for a batch, through its last frame's last pixel at its offset); `rgb` at least
- * inverse_colour_rgb_bytes(pixels); `pixels` from 1 to INVERSE_COLOUR_PIXELS_MAX.
+ * inverse_color_rgb_bytes(pixels); `pixels` from 1 to INVERSE_COLOR_PIXELS_MAX.
  * @return Success; a failure with HeadersError::SIMD_INVALID_ARGUMENT naming the value when a
  * buffer is too short or `pixels` is out of range, or the device's failure.
  */
 template <RecordingDevice Device>
-[[nodiscard]] Result record_inverse_colour (Device& device, const typename Device::Pipeline& pipeline, const ColourBuffers<Device>& buffers) noexcept;
+[[nodiscard]] Result record_inverse_color (Device& device, const typename Device::Pipeline& pipeline, const ColorBuffers<Device>& buffers) noexcept;
 
 // ---------------------------------------------------------------------------------------------------
 // The inverse wavelet stage (RTM Device_04): every plane of a batch, a level's pass at a time.
@@ -312,7 +312,7 @@ template <RecordingDevice Device>
 /// Zero bytes after each codestream in the codestream buffer, so a stage reading a word past a segment's last
 /// byte reads zeros.
 constexpr std::uint32_t CODESTREAM_PAD = WORD_BYTES;
-/// A frame's components, joined by the reversible colour transform: the subset the stages decode.
+/// A frame's components, joined by the reversible color transform: the subset the stages decode.
 constexpr std::uint32_t COMPONENTS_RGB = 3;
 /// A frame's planes in a batch's planes buffer: Y0, then Y1 and Y2, each a frame's samples after the one before.
 constexpr std::uint32_t Y1_PLANE = 1, Y2_PLANE = 2;
@@ -372,7 +372,7 @@ struct FrameBufferSizes {
 /// The three stages' pipelines and the cleanup's tables, made once a device (make_frame_stages).
 template <RecordingDevice Device>
 struct FrameStages {
-    std::optional<typename Device::Pipeline> cleanup, wavelet, colour;
+    std::optional<typename Device::Pipeline> cleanup, wavelet, color;
     std::optional<typename Device::Buffer>   tables;
 };
 /// A batch's device-local buffers, grown to the batches they serve (grow_frame_run).
@@ -393,7 +393,7 @@ template <ComputeDevice Device>
 
 /**
  * @brief Records a batch's three stages on `run`: the HT cleanup of every block, the inverse wavelet of every plane and
- * the inverse colour transform of every frame into `run.rgb`, interleaved RGB8 frame after frame in the order taken.
+ * the inverse color transform of every frame into `run.rgb`, interleaved RGB8 frame after frame in the order taken.
  * Pre: `run` grown to the batch, its codestream and blocks written as the layout says.
  * @return Success; a failure naming the value when `batch` takes no frame, or a stage's failure.
  */
@@ -406,23 +406,23 @@ template <RecordingDevice Device>
 // ===================================================================================================
 
 template <RecordingDevice Device>
-Result make_inverse_colour (Device& device, std::optional<typename Device::Pipeline>& pipeline) noexcept
+Result make_inverse_color (Device& device, std::optional<typename Device::Pipeline>& pipeline) noexcept
 {
-    return device.create_pipeline(PipelineDesc{.spirv               = Shaders::INVERSE_COLOUR,
+    return device.create_pipeline(PipelineDesc{.spirv               = Shaders::INVERSE_COLOR,
                                                .entry               = "main",
-                                               .buffers             = INVERSE_COLOUR_BUFFERS,
-                                               .push_constant_bytes = INVERSE_COLOUR_WORDS * WORD_BYTES},
+                                               .buffers             = INVERSE_COLOR_BUFFERS,
+                                               .push_constant_bytes = INVERSE_COLOR_WORDS * WORD_BYTES},
                                   pipeline);
 }
 
 template <RecordingDevice Device>
-Result record_inverse_colour (Device& device, const typename Device::Pipeline& pipeline, const ColourBuffers<Device>& buffers) noexcept
+Result record_inverse_color (Device& device, const typename Device::Pipeline& pipeline, const ColorBuffers<Device>& buffers) noexcept
 {
     const std::uint32_t pixels = buffers.pixels;
-    if (pixels == 0 || pixels > INVERSE_COLOUR_PIXELS_MAX) {
+    if (pixels == 0 || pixels > INVERSE_COLOR_PIXELS_MAX) {
         return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT,
-                               "inverse colour of " + std::to_string(pixels) + " pixels, outside 1 to " +
-                               std::to_string(INVERSE_COLOUR_PIXELS_MAX));
+                               "inverse color of " + std::to_string(pixels) + " pixels, outside 1 to " +
+                               std::to_string(INVERSE_COLOR_PIXELS_MAX));
     }
     // The samples each component reads: through the last pixel's, at its frame and offset.
     std::uint64_t reach = pixels;
@@ -430,17 +430,17 @@ Result record_inverse_colour (Device& device, const typename Device::Pipeline& p
         const std::uint64_t last = pixels - 1, frame = last / buffers.frame_samples;
         reach = frame * buffers.frame_stride + (last - frame * buffers.frame_samples) + 1;
     }
-    const std::array<const typename Device::Buffer*, INVERSE_COLOUR_BUFFERS> bound{&buffers.y0, &buffers.y1, &buffers.y2, &buffers.rgb};
-    const std::array<std::uint64_t, INVERSE_COLOUR_BUFFERS> needed{reach * sizeof(std::int32_t), (reach + buffers.y1_offset) * sizeof(std::int32_t),
-                                                                   (reach + buffers.y2_offset) * sizeof(std::int32_t), inverse_colour_rgb_bytes(pixels)};
+    const std::array<const typename Device::Buffer*, INVERSE_COLOR_BUFFERS> bound{&buffers.y0, &buffers.y1, &buffers.y2, &buffers.rgb};
+    const std::array<std::uint64_t, INVERSE_COLOR_BUFFERS> needed{reach * sizeof(std::int32_t), (reach + buffers.y1_offset) * sizeof(std::int32_t),
+                                                                   (reach + buffers.y2_offset) * sizeof(std::int32_t), inverse_color_rgb_bytes(pixels)};
     for (std::size_t at = 0; at < bound.size(); ++at) {
         if (bound[at]->bytes() >= needed[at]) continue;
         return Result::failure(Domain::IRIS_HEADERS, HeadersError::SIMD_INVALID_ARGUMENT,
-                               "inverse colour buffer " + std::to_string(at) + " of " + std::to_string(bound[at]->bytes()) +
+                               "inverse color buffer " + std::to_string(at) + " of " + std::to_string(bound[at]->bytes()) +
                                " bytes, below the " + std::to_string(needed[at]) + " that " + std::to_string(pixels) + " pixels need");
     }
-    const std::uint32_t groups = (pixels + INVERSE_COLOUR_PIXELS_A_GROUP - 1) / INVERSE_COLOUR_PIXELS_A_GROUP;
-    const std::array<std::uint32_t, INVERSE_COLOUR_WORDS> constants{pixels, buffers.frame_samples, buffers.frame_stride, buffers.y1_offset, buffers.y2_offset};
+    const std::uint32_t groups = (pixels + INVERSE_COLOR_PIXELS_A_GROUP - 1) / INVERSE_COLOR_PIXELS_A_GROUP;
+    const std::array<std::uint32_t, INVERSE_COLOR_WORDS> constants{pixels, buffers.frame_samples, buffers.frame_stride, buffers.y1_offset, buffers.y2_offset};
     return device.dispatch(Dispatch<Device>{.pipeline       = pipeline,
                                             .groups         = {groups, 1, 1},
                                             .push_constants = std::as_bytes(std::span(constants)),
@@ -540,7 +540,7 @@ Result make_frame_stages (Device& device, FrameStages<Device>& stages) noexcept
     Result made = ht_cleanup_tables(tables);
     if (made.succeeded()) made = make_ht_cleanup(device, stages.cleanup);
     if (made.succeeded()) made = make_inverse_53(device, stages.wavelet);
-    if (made.succeeded()) made = make_inverse_colour(device, stages.colour);
+    if (made.succeeded()) made = make_inverse_color(device, stages.color);
     if (made.succeeded()) made = device.create_buffer(BufferDesc{.bytes = static_cast<std::uint32_t>(tables.size_bytes())}, stages.tables);
     if (made.succeeded()) made = device.write_buffer(*stages.tables, 0, std::as_bytes(tables));
     return made;
@@ -580,8 +580,8 @@ Result record_frames (Device& device, const FrameStages<Device>& stages, const F
                                  WaveletBuffers<Device>{*run.planes, *run.scratch, frames * COMPONENTS_RGB, batch.width, batch.height,
                                                         batch.shape.x0, batch.shape.y0, batch.shape.levels});
     if (recorded.failed()) return recorded;
-    return record_inverse_colour(device, *stages.colour,
-                                 ColourBuffers<Device>{*run.planes, *run.planes, *run.planes, *run.rgb, frames * frame_samples,
+    return record_inverse_color(device, *stages.color,
+                                 ColorBuffers<Device>{*run.planes, *run.planes, *run.planes, *run.rgb, frames * frame_samples,
                                                        frame_samples, COMPONENTS_RGB * frame_samples, Y1_PLANE * frame_samples, Y2_PLANE * frame_samples});
 }
 

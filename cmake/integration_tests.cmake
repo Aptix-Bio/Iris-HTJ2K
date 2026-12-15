@@ -44,6 +44,6 @@ function(iris_htj2k_integration_tests)
         target_include_directories(IrisHtj2kIntegrationTests SYSTEM PRIVATE ${vulkanheaders_SOURCE_DIR}/include ${volk_SOURCE_DIR})
         target_link_libraries(IrisHtj2kIntegrationTests PRIVATE ${CMAKE_DL_LIBS})
     endif()
-    # A whole slide takes minutes, so its bound is an hour; labelled, so `ctest -LE integration` leaves it out.
+    # A whole slide takes minutes, so its bound is an hour; labeled, so `ctest -LE integration` leaves it out.
     catch_discover_tests(IrisHtj2kIntegrationTests PROPERTIES TIMEOUT 3600 LABELS integration)
 endfunction()

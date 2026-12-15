@@ -33,7 +33,7 @@ namespace GpuChecks {
 using namespace Iris::Htj2k;
 using TestVulkan::Device;
 
-constexpr std::uint32_t RGB = Iris::SIMD::COLOUR_CHANNELS_RGB;
+constexpr std::uint32_t RGB = Iris::SIMD::channels_of(Iris::SIMD::PixelLayout::RGB);
 /// The planes a batch may take: far more than any batch here needs.
 constexpr std::uint64_t PLANE_BYTES_MAX = std::uint64_t {1} << 30;
 
@@ -105,7 +105,7 @@ inline void check_batch (Device& device, const std::vector<const RoundTrip::Fram
     REQUIRE(decoded_frames(batch, statuses, rgb, decoded).succeeded());
     for (std::size_t at = 0; at < frames.size(); ++at) {
         INFO(frames[at]->name);
-        CHECK(RoundTrip::first_difference(decoded[at], frames[at]->pixels, frames[at]->width, RGB) == "");
+        CHECK(RoundTrip::first_difference(decoded[at], frames[at]->pixels, frames[at]->width, Iris::SIMD::PixelLayout::RGB) == "");
     }
     INFO(device.last_validation_error());
     CHECK(device.validation_errors() == 0);

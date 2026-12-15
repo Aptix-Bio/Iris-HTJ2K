@@ -19,7 +19,7 @@
  *
  * The method, its bit readers, its scratch layout and its tables follow OpenJPH's scalar decoder
  * (https://github.com/aous72/OpenJPH, src/core/coding/ojph_block_decoder32.cpp and ojph_block_common.cpp at
- * commit 27f647d8ef494a95cfa03669a7ef93821f59112d), ported under its BSD 2-Clause licence (CONTRIBUTING.md
+ * commit 27f647d8ef494a95cfa03669a7ef93821f59112d), ported under its BSD 2-Clause license (CONTRIBUTING.md
  * rule 5; the notice is in IrisHtj2kVlcTables.hpp). Unlike it, every read is bounded by the segment, a block
  * with refinement passes is not decoded here, and the samples are written as two's complement integers
  * straight into the caller's plane.
@@ -614,7 +614,7 @@ Result decode_cleanup (std::span<const std::uint8_t> segment, std::uint32_t miss
 
         constexpr std::uint32_t codeword_mask = (1u << VLC_CODEWORD_BITS) - 1, uvlc_index_mask = (1u << UVLC_INDEX_BITS) - 1;
 
-        // 2a. The first quad row: a quad's context is its left neighbour's significance (T.814 eq. 1).
+        // 2a. The first quad row: a quad's context is its left neighbor's significance (T.814 eq. 1).
         std::uint16_t* quad = scratch.data();
         std::uint32_t context = 0;   // c_q << VLC_CODEWORD_BITS
         for (std::uint32_t x = 0; x < width; quad += QUAD_PAIR_ENTRIES) {
@@ -648,7 +648,7 @@ Result decode_cleanup (std::span<const std::uint8_t> segment, std::uint32_t miss
         }
         quad[0] = quad[1] = 0;
 
-        // 2b. Every other quad row: a quad's context is its left and upper neighbours' significance (T.814 eq. 2).
+        // 2b. Every other quad row: a quad's context is its left and upper neighbors' significance (T.814 eq. 2).
         for (std::uint32_t y = 2; y < height; y += 2) {
             context = 0;
             quad = scratch.data() + (y >> 1) * pitch;

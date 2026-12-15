@@ -5,7 +5,7 @@
  * RTM Transform_01, Transform_02, Codestream_01, FrameDecode_01
  *
  * The reversible stages of a JPEG 2000 Part 1 and Part 15 (HTJ2K) codestream: the 5/3 wavelet
- * (ITU-T T.800 Annex F) and the reversible colour transform with its DC level shift (Annex G).
+ * (ITU-T T.800 Annex F) and the reversible color transform with its DC level shift (Annex G).
  * Every result is exact: integer arithmetic alone, with floor division done by an arithmetic
  * right shift, as T.800 specifies, so a forward transform followed by its inverse returns the
  * samples it was given. Then a whole frame: read_frame_info and decode_frame (Iris::Htj2k). The
@@ -35,19 +35,58 @@ namespace SIMD {
 
 /// T.800's limit on a tile-component's decomposition levels (Annex A.6.1, COD's SPcod).
 constexpr std::uint32_t WAVELET_LEVELS_MAX = 32;
-/// The colour transform's sample depth: 8-bit channels, level-shifted by half their range.
-constexpr std::int32_t  COLOUR_LEVEL_SHIFT = 128;
-/// The colour transform's pixel layouts: interleaved RGB, or RGBA whose alpha it reads past.
-constexpr std::uint32_t COLOUR_CHANNELS_RGB  = 3;
-constexpr std::uint32_t COLOUR_CHANNELS_RGBA = 4;
-/// The alpha the inverse colour transform writes into an RGBA pixel.
-constexpr std::uint8_t  COLOUR_OPAQUE        = 255;
+/// The color transform's sample depth: 8-bit channels, level-shifted by half their range.
+constexpr std::int32_t  COLOR_LEVEL_SHIFT = 128;
+/// The color transform's pixel layouts, each enumerator's value its 8-bit channels a pixel: interleaved RGB, or RGBA
+/// whose alpha the forward transform reads past and the inverse writes COLOR_OPAQUE.
+enum class PixelLayout : std::uint32_t {
+    RGB  = 3,
+    RGBA = 4,
+};
+/// A layout's channels, and so its bytes, a pixel.
+constexpr std::uint32_t channels_of (PixelLayout layout) noexcept
+{
+    return static_cast<std::uint32_t>(layout);
+}
+/// The alpha the inverse color transform writes into an RGBA pixel.
+constexpr std::uint8_t  COLOR_OPAQUE        = 255;
 
-/// A SIMD target the kernels were compiled for: its bit, as the build's SIMD backend numbers it, and its name (AVX2,
-/// SSE4, NEON, SVE, WASM, EMU128, ...).
-struct SimdTarget {
-    std::int64_t bit = 0;
-    std::string  name;
+/// A SIMD target the kernels can be compiled for, each the bit Highway 1.2.0 gives it, so that a test or a measurement
+/// names the target it asks for (IrisHtj2kTargets.cpp holds each equal to Highway's, and fails the build on a target
+/// Highway compiles that this list lacks). BEST asks dynamic dispatch for the best target this CPU runs.
+enum class SimdTarget : std::int64_t {
+    BEST             = 0,
+    AVX3_SPR         = 1LL << 4,
+    AVX3_ZEN4        = 1LL << 6,
+    AVX3_DL          = 1LL << 7,
+    AVX3             = 1LL << 8,
+    AVX2             = 1LL << 9,
+    SSE4             = 1LL << 11,
+    SSSE3            = 1LL << 12,
+    SSE2             = 1LL << 14,
+    SVE2_128         = 1LL << 18,
+    SVE_256          = 1LL << 19,
+    SVE2             = 1LL << 23,
+    SVE              = 1LL << 24,
+    NEON_BF16        = 1LL << 26,
+    NEON             = 1LL << 28,
+    NEON_WITHOUT_AES = 1LL << 29,
+    RVV              = 1LL << 37,
+    PPC10            = 1LL << 47,
+    PPC9             = 1LL << 48,
+    PPC8             = 1LL << 49,
+    Z15              = 1LL << 50,
+    Z14              = 1LL << 51,
+    WASM_EMU256      = 1LL << 58,
+    WASM             = 1LL << 59,
+    EMU128           = 1LL << 61,
+    SCALAR           = 1LL << 62,
+};
+
+/// A SIMD target this CPU runs that the kernels were compiled for, and its name in Highway's spelling.
+struct RunnableTarget {
+    SimdTarget  target = SimdTarget::BEST;
+    std::string name;
 };
 
 /**
@@ -56,18 +95,18 @@ struct SimdTarget {
  * A test holds every kernel to its oracle on each of them, and a measurement reports which ran (FasterThanOpenJpeg_2.5).
  * @return Success; SIMD_ALLOCATION_FAILED when the list cannot be held, `targets` then empty.
  */
-[[nodiscard]] Result simd_targets (std::vector<SimdTarget>& targets) noexcept;
+[[nodiscard]] Result simd_targets (std::vector<RunnableTarget>& targets) noexcept;
 
 /**
- * @brief Makes every kernel dispatch to `target` from its next call, on every thread; 0 dispatches to the best runnable
- * target again. For tests and per-target measurements: a decode running on another thread while the target changes may
+ * @brief Makes every kernel dispatch to `target` from its next call, on every thread; SimdTarget::BEST dispatches to the
+ * best runnable target again. For tests and per-target measurements: a decode running on another thread while the target changes may
  * run either target. RTM RoundTrip_01
  *
- * @param target A bit simd_targets gives, or 0.
- * @return Success; SIMD_INVALID_ARGUMENT naming the bit when it is neither 0 nor one simd_targets gives, every runnable
- * target then dispatched to again.
+ * @param target A target simd_targets gives, or SimdTarget::BEST.
+ * @return Success; SIMD_INVALID_ARGUMENT naming the target and its bit when it is neither BEST nor one simd_targets
+ * gives, every runnable target then dispatched to again.
  */
-[[nodiscard]] Result choose_simd_target (std::int64_t target) noexcept;
+[[nodiscard]] Result choose_simd_target (SimdTarget target) noexcept;
 
 /**
  * @brief One tile-component of samples, transformed in place.
@@ -116,33 +155,33 @@ struct WaveletPlane {
 [[nodiscard]] Result inverse_reversible_53 (const WaveletPlane& plane, std::uint32_t levels) noexcept;
 
 /**
- * @brief The reversible colour transform (T.800 G.2.1) of 8-bit pixels, each level-shifted by
- * COLOUR_LEVEL_SHIFT first (G.1.2): Y0 = floor((R + 2G + B) / 4), Y1 = B - G, Y2 = R - G.
+ * @brief The reversible color transform (T.800 G.2.1) of 8-bit pixels, each level-shifted by
+ * COLOR_LEVEL_SHIFT first (G.1.2): Y0 = floor((R + 2G + B) / 4), Y1 = B - G, Y2 = R - G.
  *
  * @param pixels Interleaved pixels, R, G and B first in each; an alpha channel is read past.
- * @param channels 3 (RGB) or 4 (RGBA).
+ * @param layout PixelLayout::RGB or PixelLayout::RGBA.
  * @param y0, y1, y2 The three components, one value a pixel; each holds at least
- * pixels.size() / channels values.
+ * pixels.size() / channels_of(layout) values.
  * @return Success; a failure with HeadersError::SIMD_INVALID_ARGUMENT naming the value when
- * `channels` is neither 3 nor 4, `pixels` is not whole pixels, or a component is too short.
+ * `layout` is neither RGB nor RGBA, `pixels` is not whole pixels, or a component is too short.
  */
-[[nodiscard]] Result forward_reversible_colour (std::span<const std::uint8_t> pixels, std::uint32_t channels,
-                                                std::span<std::int32_t> y0, std::span<std::int32_t> y1,
-                                                std::span<std::int32_t> y2) noexcept;
+[[nodiscard]] Result forward_reversible_color (std::span<const std::uint8_t> pixels, PixelLayout layout,
+                                               std::span<std::int32_t> y0, std::span<std::int32_t> y1,
+                                               std::span<std::int32_t> y2) noexcept;
 
 /**
- * @brief The reversible colour transform's inverse (T.800 G.2.2) and the inverse level shift:
- * G = Y0 - floor((Y1 + Y2) / 4), R = Y2 + G, B = Y1 + G, each plus COLOUR_LEVEL_SHIFT and held
- * to 0..255, which a lossless stream never reaches past. A fourth channel is written COLOUR_OPAQUE.
+ * @brief The reversible color transform's inverse (T.800 G.2.2) and the inverse level shift:
+ * G = Y0 - floor((Y1 + Y2) / 4), R = Y2 + G, B = Y1 + G, each plus COLOR_LEVEL_SHIFT and held
+ * to 0..255, which a lossless stream never reaches past. A fourth channel is written COLOR_OPAQUE.
  *
- * @param y0, y1, y2 The three components, at least pixels.size() / channels values each.
+ * @param y0, y1, y2 The three components, at least pixels.size() / channels_of(layout) values each.
  * @param pixels The interleaved pixels written.
- * @param channels 3 (RGB) or 4 (RGBA).
- * @return As forward_reversible_colour.
+ * @param layout PixelLayout::RGB or PixelLayout::RGBA.
+ * @return As forward_reversible_color.
  */
-[[nodiscard]] Result inverse_reversible_colour (std::span<const std::int32_t> y0, std::span<const std::int32_t> y1,
-                                                std::span<const std::int32_t> y2, std::span<std::uint8_t> pixels,
-                                                std::uint32_t channels) noexcept;
+[[nodiscard]] Result inverse_reversible_color (std::span<const std::int32_t> y0, std::span<const std::int32_t> y1,
+                                               std::span<const std::int32_t> y2, std::span<std::uint8_t> pixels,
+                                               PixelLayout layout) noexcept;
 
 } // namespace SIMD
 
@@ -174,21 +213,21 @@ struct FrameInfo {
  * @brief Decodes a lossless HTJ2K frame (ITU-T T.814) to interleaved 8-bit pixels. RTM FrameDecode_01
  *
  * The frame is the subset whole-slide DICOM frames use: one tile in one tile-part, one quality layer, one
- * precinct a resolution, three 8-bit unsigned components joined by the reversible colour transform, the 5/3
+ * precinct a resolution, three 8-bit unsigned components joined by the reversible color transform, the 5/3
  * wavelet at any number of levels, any progression order, and HT code blocks of a cleanup pass alone. Each
  * thread keeps its working memory between frames.
  *
  * @param codestream The frame's codestream, from its SOC marker; zero bytes may follow its EOC.
- * @param pixels The frame's pixels, row after row, `channels` bytes a pixel: exactly width x height x channels
- * bytes for the width and height its SIZ declares (read_frame_info). A span of any other size is refused, naming
- * both sizes, before any working memory is sized from SIZ.
- * @param channels 3 (RGB) or 4 (RGBA, alpha written 255).
+ * @param pixels The frame's pixels, row after row, channels_of(layout) bytes a pixel: exactly width x height x
+ * channels_of(layout) bytes for the width and height its SIZ declares (read_frame_info). A span of any other size is
+ * refused, naming both sizes, before any working memory is sized from SIZ.
+ * @param layout PixelLayout::RGB, or PixelLayout::RGBA with its alpha written COLOR_OPAQUE.
  * @return Success; a failure with HeadersError::SIMD_INVALID_ARGUMENT naming the marker, field or code block
  * the frame breaks or that lies outside the subset, or a pixel span of another size, or with
  * SIMD_ALLOCATION_FAILED when working memory cannot be had. On failure the pixels hold no defined values.
  */
 [[nodiscard]] Result decode_frame (std::span<const std::uint8_t> codestream, std::span<std::uint8_t> pixels,
-                                   std::uint32_t channels) noexcept;
+                                   SIMD::PixelLayout layout) noexcept;
 
 } // namespace Htj2k
 

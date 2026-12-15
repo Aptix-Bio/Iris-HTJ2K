@@ -1,7 +1,7 @@
 # Iris-HTJ2K
 
 The HTJ2K codec (ITU-T T.814, High-Throughput JPEG 2000) of the Iris family, written for speed: the wavelet, the
-colour transform and the block decoder's MagSgn step run as vectorised kernels through
+color transform and the block decoder's MagSgn step run as vectorized kernels through
 [Google Highway](https://github.com/google/highway), chosen at run time for the CPU it runs on; the block decoder's
 MEL and VLC step is serial, as T.814 defines it. Built with `IRIS_HTJ2K_GPU`, its GPU stages are also
 compute shaders and the functions that record them, run on the device the consumer supplies (Iris-Slide's, or
@@ -11,20 +11,20 @@ rendering engine, will take its GPU path.
 
 **Status (2026-12-14):** a whole lossless frame of the subset whole-slide DICOM frames use decodes on the CPU:
 the markers and tier 2, the HT block decoder, the inverse 5/3 wavelet (T.800 Annex F) and the inverse reversible
-colour transform with its level shift (Annex G), byte for byte as OpenJPEG 2.5.4 decodes it, in fewer
-thread-seconds. The HT cleanup, the inverse wavelet and the colour transform also run as GPU stages.
+color transform with its level shift (Annex G), byte for byte as OpenJPEG 2.5.4 decodes it, in fewer
+thread-seconds. The HT cleanup, the inverse wavelet and the color transform also run as GPU stages.
 
 ```mermaid
 flowchart LR
     CS["codestream<br/>(a DICOM frame)"] --> T2["tier 2<br/>markers, packets"]
     T2 --> T1["HT block decoder<br/>MEL · VLC · MagSgn"]
     T1 --> DWT["inverse 5/3 wavelet"]
-    DWT --> RCT["inverse colour transform<br/>level shift, pack"]
+    DWT --> RCT["inverse color transform<br/>level shift, pack"]
     RCT --> OUT["pixels"]
-    T1 -.->|"GPU"| GPU["priv/IrisHtj2kDevice.hpp<br/>HT cleanup · inverse 5/3 · colour<br/>on the consumer's device"]
+    T1 -.->|"GPU"| GPU["priv/IrisHtj2kDevice.hpp<br/>HT cleanup · inverse 5/3 · color<br/>on the consumer's device"]
 ```
 
-Every stage is built. The HT cleanup, the inverse wavelet and the colour transform also run on the GPU, on a
+Every stage is built. The HT cleanup, the inverse wavelet and the color transform also run on the GPU, on a
 device the consumer supplies; this repository holds no Vulkan code.
 
 ## Build and test
@@ -56,8 +56,9 @@ target_link_libraries(your_target PRIVATE Iris::Htj2k)
 
 Iris::Htj2k::FrameInfo info;
 Iris::Result result = Iris::Htj2k::read_frame_info(codestream, info);
-std::vector<std::uint8_t> pixels(std::size_t {info.width} * info.height * 3);
-if (result.succeeded()) result = Iris::Htj2k::decode_frame(codestream, pixels, 3);   // 8-bit RGB
+constexpr auto RGB = Iris::SIMD::PixelLayout::RGB;   // 8-bit RGB
+std::vector<std::uint8_t> pixels(std::size_t {info.width} * info.height * Iris::SIMD::channels_of(RGB));
+if (result.succeeded()) result = Iris::Htj2k::decode_frame(codestream, pixels, RGB);
 
 Iris::SIMD::WaveletPlane plane {samples, width, height, x0, y0};
 result = Iris::SIMD::inverse_reversible_53(plane, levels);   // a kernel on its own
@@ -72,6 +73,6 @@ nothing; the header documents each argument.
 [CONTRIBUTING.md](CONTRIBUTING.md) lists the rules a pull request is held to;
 [development/](development/README.md) holds the design and the pipeline's rules.
 
-## Licence
+## License
 
 MIT, © 2026 Aptix Bio. See [LICENSE](LICENSE).

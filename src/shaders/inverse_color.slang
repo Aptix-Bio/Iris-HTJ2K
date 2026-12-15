@@ -1,7 +1,7 @@
 // RTM Device_02
 //
-// The reversible colour transform's inverse and the inverse level shift (ITU-T T.800 G.2.2 and
-// G.1.2), the GPU form of Iris::SIMD::inverse_reversible_colour with three channels:
+// The reversible color transform's inverse and the inverse level shift (ITU-T T.800 G.2.2 and
+// G.1.2), the GPU form of Iris::SIMD::inverse_reversible_color with three channels:
 // G = Y0 - floor((Y1 + Y2) / 4), R = Y2 + G, B = Y1 + G, each plus 128 and held to 0..255.
 // The floor is an arithmetic right shift by 2, as on the CPU, since a division would round a
 // negative sum toward zero.
@@ -41,16 +41,16 @@ uint channel(int value)
     return uint(clamp(value + LEVEL_SHIFT, 0, SAMPLE_MAX));
 }
 
-struct Colour {
+struct Color {
     uint pixels;
     uint frame_samples, frame_stride, y1_offset, y2_offset;
 };
 
 [shader("compute")]
 [numthreads(WORKGROUP, 1, 1)]
-void main(uint3 id : SV_DispatchThreadID, uniform Colour colour)
+void main(uint3 id : SV_DispatchThreadID, uniform Color color)
 {
-    const uint pixels = colour.pixels;
+    const uint pixels = color.pixels;
     const uint first = id.x * PIXELS_AN_INVOCATION;
     if (first >= pixels) return;
     uint words[WORDS_AN_INVOCATION];
@@ -59,11 +59,11 @@ void main(uint3 id : SV_DispatchThreadID, uniform Colour colour)
         const uint pixel = first + at;
         if (pixel >= pixels) break;
         uint index = pixel;
-        if (colour.frame_samples != 0) {
-            const uint frame = pixel / colour.frame_samples;
-            index = frame * colour.frame_stride + (pixel - frame * colour.frame_samples);
+        if (color.frame_samples != 0) {
+            const uint frame = pixel / color.frame_samples;
+            index = frame * color.frame_stride + (pixel - frame * color.frame_samples);
         }
-        const int c0 = y0[index], c1 = y1[index + colour.y1_offset], c2 = y2[index + colour.y2_offset];
+        const int c0 = y0[index], c1 = y1[index + color.y1_offset], c2 = y2[index + color.y2_offset];
         const int g = c0 - ((c1 + c2) >> FLOOR_QUARTER);
         const uint values[CHANNELS] = { channel(c2 + g), channel(g), channel(c1 + g) };
         for (uint c = 0; c < CHANNELS; ++c) {

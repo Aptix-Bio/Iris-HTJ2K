@@ -47,7 +47,7 @@ struct Frame {
 [[nodiscard]] Frame transcoded_frame (std::string name, std::span<const std::uint8_t> j2k);
 
 /// `pixels`, a `width` x `height` interleaved RGB8 image, encoded by OpenJPEG 2.5.4 as a JPEG 2000 lossless codestream into
-/// `codestream`: the 5/3 wavelet at `levels` levels, the reversible colour transform, 64 x 64 code blocks, one layer.
+/// `codestream`: the 5/3 wavelet at `levels` levels, the reversible color transform, 64 x 64 code blocks, one layer.
 /// Returns empty where it encodes; else why not, `codestream` then empty.
 [[nodiscard]] std::string openjpeg_encode (std::span<const std::uint8_t> pixels, std::uint32_t width, std::uint32_t height,
                                            std::uint32_t levels, std::vector<std::uint8_t>& codestream);

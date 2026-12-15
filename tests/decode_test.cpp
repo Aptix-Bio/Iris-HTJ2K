@@ -5,8 +5,8 @@
  * RTM Codestream_01, Tier2_01, BlockDecode_01, FrameDecode_01
  *
  * Every codestream here is built by the test (CONTRIBUTING.md rule 14). A frame whose packets are all empty
- * (T.800 B.10.3: a first header bit of 0) holds only zero coefficients, so it decodes to the colour transform's
- * mid-grey whatever its size, levels and progression order: that case runs the parse, the band and code-block
+ * (T.800 B.10.3: a first header bit of 0) holds only zero coefficients, so it decodes to the color transform's
+ * mid-gray whatever its size, levels and progression order: that case runs the parse, the band and code-block
  * geometry, tier 2 and the transforms together. The block decoder's known answers are cleanup segments worked
  * by hand from T.814 7.3 and its Table C.1, each chosen so that a misplaced stream, a lost sign or a misread
  * bit-plane gives another sample. A refusal's test breaks one field of a built codestream, or cuts it after SOD to
@@ -33,6 +33,8 @@ using DecodeChecks::contains;
 using DecodeChecks::decode;
 
 /// The SOT and SOD markers' bytes (T.800 Table A.2), to find them in a built codestream.
+/// A pixel layout no PixelLayout enumerator names, as an integer cast by a caller arrives.
+constexpr std::uint32_t FIVE_CHANNELS = 5;
 constexpr std::array<std::uint8_t, 2> SOT_MARKER {0xFF, 0x90}, SOD_MARKER {0xFF, 0x93};
 } // namespace
 
@@ -48,7 +50,7 @@ TEST_CASE("A frame's main header is read: its size, components, depth and levels
     CHECK(info.levels == 5);
 }
 
-TEST_CASE("A frame of empty packets decodes to mid-grey at every size, level count and progression order", "[Tier2_01][FrameDecode_01]")
+TEST_CASE("A frame of empty packets decodes to mid-gray at every size, level count and progression order", "[Tier2_01][FrameDecode_01]")
 {
     for (const auto& [width, height] : {std::pair{240u, 240u}, std::pair{61u, 37u}, std::pair{1u, 1u}, std::pair{300u, 7u}})
         for (const std::uint32_t levels : {0u, 1u, 2u, 5u})
@@ -62,11 +64,14 @@ TEST_CASE("A frame of empty packets decodes to mid-grey at every size, level cou
 
 TEST_CASE("A frame decodes to RGBA with its alpha opaque", "[FrameDecode_01]")
 {
+    using Iris::SIMD::PixelLayout;
+    constexpr std::uint32_t WIDTH = 9, HEIGHT = 5, RGBA = Iris::SIMD::channels_of(PixelLayout::RGBA);
+    constexpr std::uint32_t ALPHA = Iris::SIMD::channels_of(PixelLayout::RGB);   // alpha follows R, G and B
     Bytes pixels;
-    REQUIRE(decode(build({.width = 9, .height = 5}), pixels, 4).empty());
-    for (std::size_t pixel = 0; pixel < 45; ++pixel) {
-        CHECK(pixels[pixel * 4] == 128);
-        CHECK(pixels[pixel * 4 + 3] == 255);
+    REQUIRE(decode(build({.width = WIDTH, .height = HEIGHT}), pixels, PixelLayout::RGBA).empty());
+    for (std::size_t pixel = 0; pixel < std::size_t{WIDTH} * HEIGHT; ++pixel) {
+        CHECK(pixels[pixel * RGBA] == Iris::SIMD::COLOR_LEVEL_SHIFT);   // an empty frame's samples are 0, level-shifted
+        CHECK(pixels[pixel * RGBA + ALPHA] == Iris::SIMD::COLOR_OPAQUE);
     }
 }
 
@@ -88,21 +93,21 @@ TEST_CASE("A truncated or malformed codestream is refused by name, each read wit
 {
     const Bytes whole = build({});
     Bytes pixels(240 * 240 * 3);
-    CHECK(contains(Iris::Htj2k::decode_frame(Bytes {0x00, 0x01}, pixels, 3).message, "no SOC"));
+    CHECK(contains(Iris::Htj2k::decode_frame(Bytes {0x00, 0x01}, pixels, Iris::SIMD::PixelLayout::RGB).message, "no SOC"));
     for (std::size_t length = 0; length < whole.size() - 2; ++length) {   // every cut short of EOC
         CAPTURE(length);
         const Bytes cut(whole.begin(), whole.begin() + static_cast<std::ptrdiff_t>(length));
-        CHECK(Iris::Htj2k::decode_frame(cut, pixels, 3).failed());
+        CHECK(Iris::Htj2k::decode_frame(cut, pixels, Iris::SIMD::PixelLayout::RGB).failed());
     }
-    CHECK(contains(Iris::Htj2k::decode_frame(whole, pixels, 5).message, "5 channels"));
+    CHECK(contains(Iris::Htj2k::decode_frame(whole, pixels, static_cast<Iris::SIMD::PixelLayout>(FIVE_CHANNELS)).message, "5 channels"));
     Bytes small(16);
-    CHECK(contains(Iris::Htj2k::decode_frame(whole, small, 3).message, "pixels of 16 bytes"));
+    CHECK(contains(Iris::Htj2k::decode_frame(whole, small, Iris::SIMD::PixelLayout::RGB).message, "pixels of 16 bytes"));
 }
 
 TEST_CASE("A refusal of the main or tile-part header names the field and the value read", "[Codestream_01]")
 {
     Bytes pixels;
-    CHECK(contains(Iris::Htj2k::decode_frame(Bytes {0x00, 0x01}, pixels, 3).message, "0x0001"));
+    CHECK(contains(Iris::Htj2k::decode_frame(Bytes {0x00, 0x01}, pixels, Iris::SIMD::PixelLayout::RGB).message, "0x0001"));
     CHECK(contains(decode(build({.width = 0}), pixels), "Xsiz 0"));
     CHECK(contains(decode(build({.tiles_across = 2}), pixels), "XTsiz 120"));
     // SIZ's second component given 12 bits (Ssiz 0x0B), after SOC, SIZ, Lsiz, Rsiz, the eight sizes and Csiz.
@@ -137,19 +142,19 @@ TEST_CASE("A pixel span of any size other than SIZ's width x height x channels i
 {
     const Bytes codestream = build({});
     Bytes longer(240 * 240 * 3 + 1);
-    const Iris::Result refused = Iris::Htj2k::decode_frame(codestream, longer, 3);
+    const Iris::Result refused = Iris::Htj2k::decode_frame(codestream, longer, Iris::SIMD::PixelLayout::RGB);
     CHECK(refused.failed());
     CHECK(contains(refused.message, "pixels of 172801 bytes"));
     CHECK(contains(refused.message, "172800 bytes"));
     Bytes exact(240 * 240 * 4);
-    CHECK(Iris::Htj2k::decode_frame(codestream, exact, 4).succeeded());
+    CHECK(Iris::Htj2k::decode_frame(codestream, exact, Iris::SIMD::PixelLayout::RGBA).succeeded());
 }
 
 TEST_CASE("A frame's pixel bytes are counted in 64 bits, so a count of 2^32 is refused naming it", "[FrameDecode_01]")
 {
     // 32768 x 32768 RGBA is 2^32 bytes, which a 32-bit size_t wraps to 0, the size of the span given.
     Bytes none;
-    const Iris::Result refused = Iris::Htj2k::decode_frame(build({.width = 32768, .height = 32768}), none, 4);
+    const Iris::Result refused = Iris::Htj2k::decode_frame(build({.width = 32768, .height = 32768}), none, Iris::SIMD::PixelLayout::RGBA);
     CHECK(refused.failed());
     CHECK(contains(refused.message, "4294967296 bytes"));
 }
@@ -162,7 +167,7 @@ TEST_CASE("decode_frame checks the pixel span against SIZ before it reads the ti
     REQUIRE(sod != whole.end());
     const Bytes cut(whole.begin(), sod + 2);
     Bytes small(16);
-    CHECK(contains(Iris::Htj2k::decode_frame(cut, small, 3).message, "pixels of 16 bytes"));
+    CHECK(contains(Iris::Htj2k::decode_frame(cut, small, Iris::SIMD::PixelLayout::RGB).message, "pixels of 16 bytes"));
 }
 
 TEST_CASE("read_frame refuses a frame whose planes pass the caller's samples before tier 2 lays it out", "[Tier2_01]")

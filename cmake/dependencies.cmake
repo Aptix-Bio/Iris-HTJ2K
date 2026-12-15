@@ -1,6 +1,6 @@
 # The pinned versions of Iris-HTJ2K's dependencies (development/PIPELINE.md, rule 6; CONTRIBUTING.md rule 8).
 # Each is found as an installed package first, since a vcpkg port's build may not download; otherwise its
-# archive is fetched and checked by SHA-256. Each is under a permissive licence.
+# archive is fetched and checked by SHA-256. Each is under a permissive license.
 
 # Iris-Headers (MIT): Result and Buffer, and the Iris::SIMD error codes. Its main at the merge of its pull
 # request 24 (ce9b5ee). The archive's SHA-256 read 2026-12-12 from GitHub's archive of that commit.

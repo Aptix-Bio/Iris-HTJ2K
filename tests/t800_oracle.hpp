@@ -1,7 +1,7 @@
 /**
  * @file t800_oracle.hpp
  * @brief The T.800 oracle the reversible transforms are held to: the 5/3 wavelet (F.3.7, F.4.8) and the reversible
- * colour transform (G.1.2, G.2.1), written from the equations as they read.
+ * color transform (G.1.2, G.2.1), written from the equations as they read.
  *
  * RTM Transform_01, Transform_02, Device_02, Device_04
  *
@@ -81,7 +81,7 @@ inline Samples oracle_2d (Samples plane, std::uint32_t width, std::uint32_t heig
 }
 
 /// G.1.2 and G.2.1 as written.
-inline void oracle_colour (std::int64_t r, std::int64_t g, std::int64_t b, std::int32_t (&y)[3])
+inline void oracle_color (std::int64_t r, std::int64_t g, std::int64_t b, std::int32_t (&y)[3])
 {
     r -= 128; g -= 128; b -= 128;
     y[0] = static_cast<std::int32_t>(floor_div(r + 2 * g + b, 4));

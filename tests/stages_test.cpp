@@ -94,11 +94,11 @@ std::span<const std::uint32_t> cleanup_tables ()
 TEST_CASE("Each stage's pipeline names its shader, its buffers and its push constants", "[Device_01]")
 {
     Recorder device;
-    (void)made(device, make_inverse_colour<Recorder>);
+    (void)made(device, make_inverse_color<Recorder>);
     (void)made(device, make_ht_cleanup<Recorder>);
     (void)made(device, make_inverse_53<Recorder>);
     REQUIRE(device.pipelines.size() == 3);
-    CHECK(device.pipelines[0].buffers == INVERSE_COLOUR_BUFFERS);
+    CHECK(device.pipelines[0].buffers == INVERSE_COLOR_BUFFERS);
     CHECK(device.pipelines[0].push_constant_bytes == 5 * WORD_BYTES);
     CHECK(device.pipelines[1].buffers == HT_CLEANUP_BUFFERS);
     CHECK(device.pipelines[1].push_constant_bytes == WORD_BYTES);
@@ -165,24 +165,26 @@ TEST_CASE("The inverse wavelet stage records each level's rows then its columns,
     CHECK(device.dispatches.empty());
 }
 
-TEST_CASE("The inverse colour stage pushes a batch's layout and checks each component's reach", "[Device_02][Device_05]")
+TEST_CASE("The inverse color stage pushes a batch's layout and checks each component's reach", "[Device_02][Device_05]")
 {
     Recorder device;
-    const Recorder::Pipeline pipeline = made(device, make_inverse_colour<Recorder>);
+    const Recorder::Pipeline pipeline = made(device, make_inverse_color<Recorder>);
     constexpr std::uint32_t frames = 5, frame_samples = 35, pixels = frames * frame_samples;
-    const Recorder::Buffer planes{frames * 3 * frame_samples * 4}, rgb{static_cast<std::uint32_t>(inverse_colour_rgb_bytes(pixels))};
-    REQUIRE(record_inverse_colour(device, pipeline, ColourBuffers<Recorder>{planes, planes, planes, rgb, pixels, frame_samples, 3 * frame_samples,
-                                                                            frame_samples, 2 * frame_samples}).succeeded());
+    constexpr std::uint32_t SAMPLE_BYTES = sizeof(std::int32_t), FRAME_STRIDE = COMPONENTS_RGB * frame_samples;
+    constexpr std::uint32_t Y1_OFFSET = Y1_PLANE * frame_samples, Y2_OFFSET = Y2_PLANE * frame_samples;
+    const Recorder::Buffer planes{frames * FRAME_STRIDE * SAMPLE_BYTES}, rgb{static_cast<std::uint32_t>(inverse_color_rgb_bytes(pixels))};
+    REQUIRE(record_inverse_color(device, pipeline, ColorBuffers<Recorder>{planes, planes, planes, rgb, pixels, frame_samples, FRAME_STRIDE,
+                                                                            Y1_OFFSET, Y2_OFFSET}).succeeded());
     REQUIRE(device.dispatches.size() == 1);
-    CHECK(device.dispatches[0].constants == std::vector<std::uint32_t>{pixels, frame_samples, 3 * frame_samples, frame_samples, 2 * frame_samples});
+    CHECK(device.dispatches[0].constants == std::vector<std::uint32_t>{pixels, frame_samples, FRAME_STRIDE, Y1_OFFSET, Y2_OFFSET});
     // One frame from three buffers, as before batches: the layout's words are 0.
-    const Recorder::Buffer component{pixels * 4};
-    REQUIRE(record_inverse_colour(device, pipeline, ColourBuffers<Recorder>{component, component, component, rgb, pixels}).succeeded());
+    const Recorder::Buffer component{pixels * SAMPLE_BYTES};
+    REQUIRE(record_inverse_color(device, pipeline, ColorBuffers<Recorder>{component, component, component, rgb, pixels}).succeeded());
     CHECK(device.dispatches[1].constants == std::vector<std::uint32_t>{pixels, 0, 0, 0, 0});
     // The third component's reach passes the buffer by its offset: refused.
-    const Recorder::Buffer short_planes{(frames * 3 * frame_samples - 1) * 4};
-    CHECK(record_inverse_colour(device, pipeline, ColourBuffers<Recorder>{short_planes, short_planes, short_planes, rgb, pixels, frame_samples,
-                                                                          3 * frame_samples, frame_samples, 2 * frame_samples}).failed());
+    const Recorder::Buffer short_planes{(frames * FRAME_STRIDE - 1) * SAMPLE_BYTES};
+    CHECK(record_inverse_color(device, pipeline, ColorBuffers<Recorder>{short_planes, short_planes, short_planes, rgb, pixels, frame_samples,
+                                                                          FRAME_STRIDE, Y1_OFFSET, Y2_OFFSET}).failed());
     CHECK(device.dispatches.size() == 2);
 }
 
@@ -224,13 +226,13 @@ TEST_CASE("A batch lays its frames out word-aligned after each other, takes only
     CHECK(sizes.blocks == batch.blocks.size() * sizeof(CleanupBlock));
     CHECK(sizes.planes == batch.plane_samples * sizeof(std::int32_t));
     CHECK(sizes.status == batch.blocks.size() * WORD_BYTES);
-    CHECK(sizes.rgb == inverse_colour_rgb_bytes(2 * 240 * 240));
+    CHECK(sizes.rgb == inverse_color_rgb_bytes(2 * 240 * 240));
 
     Recorder device;
     FrameStages<Recorder> stages;
     REQUIRE(make_ht_cleanup(device, stages.cleanup).succeeded());
     REQUIRE(make_inverse_53(device, stages.wavelet).succeeded());
-    REQUIRE(make_inverse_colour(device, stages.colour).succeeded());
+    REQUIRE(make_inverse_color(device, stages.color).succeeded());
     stages.tables = Recorder::Buffer {static_cast<std::uint32_t>(cleanup_tables().size_bytes())};
     FrameRun<Recorder> run;
     run.codestream = Recorder::Buffer {sizes.codestream};
@@ -240,12 +242,12 @@ TEST_CASE("A batch lays its frames out word-aligned after each other, takes only
     run.status = Recorder::Buffer {sizes.status};
     run.rgb = Recorder::Buffer {sizes.rgb};
     REQUIRE(record_frames(device, stages, run, batch).succeeded());
-    REQUIRE(device.dispatches.size() == 1 + 2 * 2 + 1);   // the cleanup, each level's rows and columns, the colour transform
+    REQUIRE(device.dispatches.size() == 1 + 2 * 2 + 1);   // the cleanup, each level's rows and columns, the color transform
     CHECK(device.dispatches.front().pipeline == stages.cleanup->id);
     CHECK(device.dispatches.front().constants == std::vector<std::uint32_t> {static_cast<std::uint32_t>(batch.blocks.size())});
     CHECK(device.dispatches[1].pipeline == stages.wavelet->id);
     CHECK(device.dispatches[1].groups[1] == 2 * COMPONENTS_RGB);   // every plane of both frames
-    CHECK(device.dispatches.back().pipeline == stages.colour->id);
+    CHECK(device.dispatches.back().pipeline == stages.color->id);
     CHECK(device.dispatches.back().buffers.back() == &*run.rgb);
 
     // Each frame offered, its pixels where every block of it decoded, else none, for its host's CPU decode.
@@ -327,6 +329,6 @@ TEST_CASE("A batch's buffer sizes are refused past 32 bits, naming the buffer an
     FrameBufferSizes sizes {.rgb = 7};
     const Iris::Result refused = frame_buffer_sizes(batch, sizes);
     CHECK(refused.failed());
-    CHECK(contains(refused.message, "rgb buffer of " + std::to_string(inverse_colour_rgb_bytes(std::uint64_t {2} * 65535 * 65535)) + " bytes"));
+    CHECK(contains(refused.message, "rgb buffer of " + std::to_string(inverse_color_rgb_bytes(std::uint64_t {2} * 65535 * 65535)) + " bytes"));
     CHECK(sizes.rgb == 7);   // unchanged
 }

@@ -12,7 +12,7 @@
  * significant sample, which serves a block of any size. A sample's value follows from its block's zero bit-planes,
  * so a zero bit-plane tag tree misread gives another magnitude, a misplaced block puts its sample elsewhere, and a
  * segment taken from the wrong place in the tile's data gives another sign or a refusal. The expected pixels are
- * computed here from T.800 G.2's inverse colour transform and G.1.2's level shift, and where a frame has a level
+ * computed here from T.800 G.2's inverse color transform and G.1.2's level shift, and where a frame has a level
  * from F.3's inverse 5/3 wavelet, and checked sample for sample.
  */
 #include <algorithm>
@@ -38,7 +38,7 @@ constexpr std::uint32_t KMAX = GUARD_BITS + BAND_EXPONENT - 1;
 constexpr std::uint8_t POSITIVE = 0x00, NEGATIVE = 0x01;
 /// The level shift of 8-bit unsigned components (T.800 G.1.2): 2^(8 - 1).
 constexpr std::int32_t LEVEL_SHIFT = 128, PIXEL_MAX = 255;
-constexpr std::uint32_t RGB = 3;
+constexpr std::uint32_t RGB = Iris::SIMD::channels_of(Iris::SIMD::PixelLayout::RGB);
 /// The samples of a 2 x 2 frame, the size of the hand-worked segment's block.
 constexpr std::size_t QUAD_SAMPLES = 4;
 /// COD's progression orders, LRCP to CPRL (T.800 Table A.16).
@@ -86,7 +86,7 @@ std::int32_t significant_value (std::uint8_t sign, std::uint32_t zero_bitplanes)
     return sign == NEGATIVE ? -magnitude : magnitude;
 }
 
-/// T.800 G.2.2's inverse reversible colour transform and G.1.2's level shift: Y0, Y1, Y2 to R, G, B, each sample.
+/// T.800 G.2.2's inverse reversible color transform and G.1.2's level shift: Y0, Y1, Y2 to R, G, B, each sample.
 Bytes rgb_of (const Samples& y, const Samples& cb, const Samples& cr)
 {
     Bytes pixels;
@@ -142,7 +142,7 @@ std::array<std::int32_t, 2> inverse_53_pair (std::int32_t low, std::int32_t high
 }
 } // namespace
 
-TEST_CASE("A packet each component including its one code block decodes to its segment's samples through the colour transform", "[Tier2_01][FrameDecode_01]")
+TEST_CASE("A packet each component including its one code block decodes to its segment's samples through the color transform", "[Tier2_01][FrameDecode_01]")
 {
     Bytes pixels;
     REQUIRE(decode(build(three_block_frame()), pixels) == std::string());

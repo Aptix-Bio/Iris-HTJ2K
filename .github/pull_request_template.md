@@ -52,7 +52,7 @@ compiler and the date; anything unmeasured marked (to measure). "None" if none. 
 ## Red first
 
 <!-- The run that failed before the change made it pass: the command, its failing output, and the
-commit it ran at. A test that records existing behaviour says so. -->
+commit it ran at. A test that records existing behavior says so. -->
 
 ## Failures fixed
 
@@ -64,7 +64,7 @@ fix, and why the fix is right. "None" if none. -->
 
 ## Clinical impact
 
-<!-- A change to what a decode produces (a sample, a colour, a size, an orientation) changes what a
+<!-- A change to what a decode produces (a sample, a color, a size, an orientation) changes what a
 pathologist sees in every slide decoded through it: say what changes and why, and the evidence that
 a reversible decode is still exact. "None: no decoded output changes" if so. -->
 
@@ -81,7 +81,7 @@ this changes" if so. -->
 ## Security impact
 
 - New input parsed from a codestream, a file or the network? _no / yes: where, and how every length is bounded_
-- New or upgraded dependency? _no / yes: name, version, licence, pinned hash_
+- New or upgraded dependency? _no / yes: name, version, license, pinned hash_
 - New permission, secret, variable, environment or token? _no / yes: which, and why_
 - Patient data, slide metadata, secrets or local paths anywhere in the diff or logs? _no_
 
@@ -99,7 +99,7 @@ this changes" if so. -->
 - [ ] **Traceability** — work items named; ticks carry evidence and a link to the work commit
 - [ ] **StyleGuide** — the style guide and CONTRIBUTING.md followed
 - [ ] **MinimumSurface** — no near-duplicates, Iris-Headers' types reused, nothing ahead of its work package
-- [ ] **TestsFirst** — new behaviour tested, shown red first; per-cell results; no test weakened
+- [ ] **TestsFirst** — new behavior tested, shown red first; per-cell results; no test weakened
 - [ ] **AbiAndConsumers** — consumer impact stated; a coordinated change names its merge order
 - [ ] **PublicRepository** — nothing private named, no quotations, no local paths, no patient data
 - [ ] **SecurityImpact** — section above filled in and matches the diff

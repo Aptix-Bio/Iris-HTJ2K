@@ -26,7 +26,7 @@ flowchart LR
 
 ## 2. How it is built
 
-- **One vectorised path.** Every stage is a Highway kernel in the `Iris::SIMD` namespace; Highway's scalar and
+- **One vectorized path.** Every stage is a Highway kernel in the `Iris::SIMD` namespace; Highway's scalar and
   EMU128 targets serve a CPU without vector units, so no serial codec exists beside the kernels (CONTRIBUTING.md
   rule 1).
 - **The decode, stage by stage** (T.814 and T.800):
@@ -37,7 +37,7 @@ flowchart LR
   | HT block decoder: the cleanup pass (MEL, VLC, U-VLC, MagSgn) | T.814 clause 7.3 | yes |
   | HT block decoder: the refinement passes (SigProp, MagRef) | T.814 clauses 7.4 and 7.5 | refused by name until a consumer's frames hold them |
   | inverse 5/3 wavelet | T.800 F.3 | yes |
-  | inverse reversible colour transform and level shift | T.800 G.1.2, G.2 | yes |
+  | inverse reversible color transform and level shift | T.800 G.1.2, G.2 | yes |
 
 - **The wavelet's layout.** A tile-component is one plane of `int32_t` samples, transformed in place. After a
   forward transform of L levels it holds the subbands in Mallat order: each level's region holds its low-pass
@@ -48,7 +48,7 @@ flowchart LR
   interior.
 - **The frame decoder** (`Iris::Htj2k::decode_frame`, `src/IrisHtj2kDecode.cpp`). It decodes the subset
   whole-slide DICOM frames use and refuses the rest by name: one tile in one tile-part, one quality layer, one
-  precinct a resolution, three 8-bit unsigned components joined by the reversible colour transform, the 5/3
+  precinct a resolution, three 8-bit unsigned components joined by the reversible color transform, the 5/3
   wavelet at any number of levels, any progression order, SOP and EPH or none, and HT code blocks of a cleanup
   pass alone. The fourteen lossless HTJ2K slides read in December 2026 all write that subset (OpenJPH 0.33, RPCL,
   2 levels, 64 x 64 blocks, one pass a block). Each code block is decoded straight into its band's place in its
@@ -79,7 +79,7 @@ flowchart LR
   consumer's build needs Slang's compiler for them; every CI cell builds them with Slang's compiler at its pin
   (RTM Build_02). Their recording is tested on a device that keeps what they ask of it, and their shaders run on
   a Vulkan device of the tests' own, `tests/vulkan_test_device.hpp` (CONTRIBUTING.md rule 16), against the oracles the
-  CPU kernels are held to: T.800's equations for the wavelet and the colour transform, and for the HT cleanup the
+  CPU kernels are held to: T.800's equations for the wavelet and the color transform, and for the HT cleanup the
   images the round trip's frames were encoded from (rule 17). It runs on Mesa's software driver, lavapipe, on the Linux
   cells, and on a GPU where one is present (decided 2026-12-15 by the maintainer, GpuOracleOnCi_3.8).
 
@@ -113,7 +113,7 @@ flowchart LR
           codestream, blocks, planes, status, rgb
       }
       class FrameStages~Device~ {
-          cleanup, wavelet, colour pipelines
+          cleanup, wavelet, color pipelines
           tables buffer
       }
       class FrameRun~Device~ {
@@ -139,7 +139,7 @@ flowchart LR
   - the inverse 5/3 wavelet (RTM Device_04, `src/shaders/inverse_53.slang`), every plane of the batch a level's
     pass at a time, rows then columns as the CPU kernel lifts them, each invocation one output sample made from at
     most seven input samples, between the planes and a scratch buffer as large, so no barrier is needed;
-  - the inverse colour transform (RTM Device_02), which reads one frame from three buffers or, with a frame
+  - the inverse color transform (RTM Device_02), which reads one frame from three buffers or, with a frame
     stride and component offsets (RTM Device_05), a whole batch's planes from one buffer.
 
   On a discrete GPU (2026-12-13, RTX 5070) the three stages decoded every frame of fourteen slides, each byte for
@@ -164,7 +164,7 @@ Each answer changes only by a dated amendment in its row.
 | Q | Question | Answer |
 |---|---|---|
 | HomeQuestion_1 | Where does the family's HTJ2K codec live? | **Decided 2026-12-11: here**, one public repository for decode and encode, CPU and GPU, since three codebases use it and it is larger than any primitive Iris-Headers carries. The reversible transforms Iris-Headers' `Iris::SIMD` held move here (KernelsMoved_1.2) |
-| LicenceQuestion_2 | Which licence? | **Decided 2026-12-12: MIT**, as every Iris repository beside it is; the moved kernels were MIT already |
+| LicenceQuestion_2 | Which license? | **Decided 2026-12-12: MIT**, as every Iris repository beside it is; the moved kernels were MIT already |
 | VocabularyQuestion_3 | Does Iris-Headers change for this codec? | **Decided 2026-12-12: no.** This repository's API is its own header, included only by its consumers, and it uses Iris-Headers' shared types (`Result`, `Buffer`). Its refusals carry Iris-Headers' existing `Iris::SIMD` codes, `HeadersError::SIMD_INVALID_ARGUMENT` and `SIMD_ALLOCATION_FAILED`, under `Domain::IRIS_HEADERS`, so no domain or code is added there |
 | ScopeQuestion_4 | How much codec? | **Decided 2026-12-12: minimal functionality, maximal efficiency.** Decode first, and only what a consumer calls; the decoder is held to fewer thread-seconds than OpenJPEG 2.5.4 on the same frames (FasterThanOpenJpeg_2.5); the encoder is added when a consumer needs it |
 | PatentQuestion_5 | How are patents handled? | **Decided 2026-12-12:** they are avoided where the design allows, and the decoder follows T.814's published method, as OpenJPEG's decoder does |
@@ -172,7 +172,7 @@ Each answer changes only by a dated amendment in its row.
 | DeviceQuestion_8 | How do the GPU stages reach a device, and does an open build run them? | *Amended again 2026-12-15 (the maintainer):* the tests hold a Vulkan device of their own, `tests/vulkan_test_device.hpp`, kept only as far as the tests need, so each shader runs against its oracle in this repository; the library still holds none. *Amended 2026-12-15 (the maintainer):* the device layer's header is `priv/IrisHtj2kDevice.hpp`, installed for the programs that plug their device into the stages (Iris-Slide's open device, Iris-Core's), and `include/IrisHtj2k.hpp` is the one public header a caller of the codec writes against, so CONTRIBUTING.md rule 7 holds without an exception and rule 15 states the device layer's. **Amended 2026-12-13: the consumer supplies the device.** Iris-HTJ2K is a source of kernels, shaders and recording functions, as Iris-Headers is of types: it holds no Vulkan device, so a program never opens one beside its own. Iris-Slide's open build runs the stages on its own Vulkan device, the one it encodes AV1 on, and Iris-Core's on its own; each holds the stages to the CPU kernels on its GPU. The rudimentary device built 2026-12-12 moved to Iris-Slide. The rest of the 2026-12-12 answer stands where it does not name that device. **Decided 2026-12-12:** a stage is its SPIR-V and a recording function templated on the device type, and a device is any type that offers the operations of the concepts `RecordingDevice` and `ComputeDevice`; a template argument is the seam, so this repository depends on no device's runtime type. An open build runs the stages on the rudimentary Vulkan device built here, where the system offers Vulkan 1.3, and on the CPU kernels otherwise. The device layer's header, `IrisHtj2kDevice.hpp`, and the generated header of the stages' SPIR-V it includes, are the installed headers that name a GPU (CONTRIBUTING.md rule 7); neither includes a Vulkan header. Each call's contract names where its result lies, device-local or host-coherent |
 | DeviceErrorQuestion_9 | Which code does a device failure carry? | **Decided 2026-12-13 with DeviceQuestion_8:** the consumer supplies the device and reports its failures as its device makes them; a stage's refusal of its arguments carries `SIMD_INVALID_ARGUMENT`, and a batch whose layout cannot grow `SIMD_ALLOCATION_FAILED`, as the CPU kernels' do (VocabularyQuestion_3) |
 | OracleQuestion_7 | Which whole-frame fixtures does the block decoder's test use? | **Decided 2026-12-15 (the maintainer): a lossless frame's oracle is its image** (CONTRIBUTING.md rule 17). The tests build their frames: synthetic images in many shapes and codings, and 8 x 8 tiles of noise made JPEG 2000 lossless by OpenJPEG as slides store their frames, each encoded HTJ2K by OpenJPH (OpenJPEG 2.5.4 decodes HTJ2K and encodes none) and decoded by OpenJPEG and by every Highway target built (RoundTrip_01, RoundTrip_02); a whole slide of NCI's RMS collection, read through libdicom, runs the same way as an integration test on a machine that holds it (RoundTrip_03). Nothing is committed or hosted for them |
-| BlockSerialQuestion_10 | Is the HT cleanup's step 1 within rule 1? | **Decided 2026-12-15 (the maintainer): rule 1 holds as written**, every stage a Highway kernel, with no exception for a serial walk. Step 1 (MEL, VLC, U-VLC) is serial by T.814's design: each quad's codeword is read with a context made from the quads decoded before it, so no lane can start before the one beside it. It is scalar code inside the block decoder's source, with no second version beside it. Step 2, the wavelet and the colour transform are where vectors apply, and each is a Highway kernel. Step 1 and tier 2's walk are to become Highway kernels (VectorStepOne_2.7), for example a code block a lane, since a precinct's code blocks decode independently of each other |
+| BlockSerialQuestion_10 | Is the HT cleanup's step 1 within rule 1? | **Decided 2026-12-15 (the maintainer): rule 1 holds as written**, every stage a Highway kernel, with no exception for a serial walk. Step 1 (MEL, VLC, U-VLC) is serial by T.814's design: each quad's codeword is read with a context made from the quads decoded before it, so no lane can start before the one beside it. It is scalar code inside the block decoder's source, with no second version beside it. Step 2, the wavelet and the color transform are where vectors apply, and each is a Highway kernel. Step 1 and tier 2's walk are to become Highway kernels (VectorStepOne_2.7), for example a code block a lane, since a precinct's code blocks decode independently of each other |
 
 ### Open questions
 

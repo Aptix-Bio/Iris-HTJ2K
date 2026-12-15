@@ -111,8 +111,8 @@ if(IRIS_HTJ2K_GPU)
             VERBATIM)
         set(shader_headers ${shader_headers} ${IRIS_HTJ2K_GENERATED}/${header} PARENT_SCOPE)
     endfunction()
-    # RTM Device_02: the inverse colour stage, its workgroup and pixels an invocation.
-    iris_htj2k_shader(inverse_colour INVERSE_COLOUR IrisHtj2kShaderInverseColour.hpp WORKGROUP=64 PIXELS_AN_INVOCATION=4)
+    # RTM Device_02: the inverse color stage, its workgroup and pixels an invocation.
+    iris_htj2k_shader(inverse_color INVERSE_COLOR IrisHtj2kShaderInverseColor.hpp WORKGROUP=64 PIXELS_AN_INVOCATION=4)
     # RTM Device_03: the HT cleanup stage, a code block an invocation. Its constants beside the workgroup are the one
     # list both sides take: a block's words and their fields and the statuses, which IrisHtj2kDevice.hpp reads from
     # the shader's header, and the CPU decoder's packing and limits (src/IrisHtj2kBlock.hpp), which
