@@ -1,0 +1,95 @@
+# RTM Build_01, Build_02, Pipeline_02, Device_07 (development/PIPELINE.md, rules 3 and 10): the tests of a set of cells, one job a cell, each
+# configuring, building and running every test with the GPU stages on. ci.yml calls it twice, the Linux cells first
+# and macOS and Windows only after they pass, since those minutes bill at a multiple of Linux's.
+#
+# The caches (rule 10): Slang's compiler by its pin, restored at the top and saved straight after its fetch; on the
+# cells that build with Ninja, ccache's objects, restored at the top and saved straight after the build whatever its
+# outcome, so a failing test keeps them. Each key names its content: the pins' files for slangc, the cell and the
+# commit for ccache, with a restore prefix so a later commit starts from the newest objects of its cell.
+name: _tests
+
+on:
+  workflow_call:
+    inputs:
+      cells:
+        description: "the cells, a JSON list of objects: os (a Blacksmith label), compiler, configure (flags), ccache (true where the generator is Ninja) and vulkan (true where Mesa's software Vulkan driver runs the shaders)"
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.os }}, ${{ matrix.compiler }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.cells) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore slangc
+        id: slangc
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dependencies/slang-*
+          key: slangc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/dependencies.cmake', 'cmake/fetch_slang.cmake') }}
+      - name: Restore ccache
+        if: matrix.ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.os }}-${{ matrix.compiler }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.os }}-${{ matrix.compiler }}-
+      - name: Refresh the package index (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update
+      - name: Install Ninja and ccache (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install --yes --no-install-recommends ninja-build ccache
+      # RTM Device_07: Mesa's software Vulkan driver, lavapipe, and Vulkan's loader, from the runner's package index, so the
+      # GPU stages' shaders run against their oracles on this cell's CPU (IRIS_HTJ2K_TEST_VULKAN in the cell's flags).
+      - name: Install Mesa's software Vulkan driver (Linux)
+        if: runner.os == 'Linux' && matrix.vulkan
+        run: sudo apt-get install --yes --no-install-recommends mesa-vulkan-drivers libvulkan1
+      - name: Install ccache (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ccache
+      # Slang's compiler at its pin, by SHA-256, so every cell builds the GPU stages and runs their tests, which
+      # record on a device that keeps what each stage asks of it and need no GPU (CONTRIBUTING.md rule 10).
+      - name: Fetch slangc
+        run: cmake -P cmake/fetch_slang.cmake
+      - name: Save slangc
+        if: steps.slangc.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dependencies/slang-*
+          key: slangc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/dependencies.cmake', 'cmake/fetch_slang.cmake') }}
+      # Every dependency fetched at its pin (rule 6): no cell has them installed, and an image's package
+      # could differ from the pin.
+      - name: Configure
+        env:
+          CONFIGURE: ${{ matrix.configure }}
+        # shellcheck disable=SC2086  # CONFIGURE is a list of flags from the matrix
+        run: cmake -S . -B build $CONFIGURE -DCMAKE_BUILD_TYPE=Release -DIRIS_HTJ2K_GPU=ON -DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER
+      - name: Build
+        run: cmake --build build --config Release
+      - name: Save ccache
+        if: always() && matrix.ccache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.os }}-${{ matrix.compiler }}-${{ github.sha }}
+      - name: Run every test
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error

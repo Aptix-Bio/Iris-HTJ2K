@@ -1,0 +1,9 @@
+# The CMake package IrisHtj2k: the target Iris::Htj2k, which links Iris-Headers and, privately, Highway.
+# IrisHtj2k_GPU: whether the package carries the GPU stages (IRIS_HTJ2K_GPU), their headers and recording functions.
+@PACKAGE_INIT@
+set(IrisHtj2k_GPU @IRIS_HTJ2K_GPU@)
+include(CMakeFindDependencyMacro)
+find_dependency(IrisHeaders CONFIG)
+find_dependency(hwy @IRIS_HTJ2K_DEP_HWY_MIN@ CONFIG)
+include("${CMAKE_CURRENT_LIST_DIR}/IrisHtj2kTargets.cmake")
+check_required_components(IrisHtj2k)

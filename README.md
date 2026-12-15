@@ -1,28 +1,31 @@
 # Iris-HTJ2K
 
-The HTJ2K codec (ITU-T T.814, High-Throughput JPEG 2000) of the Iris family, written for speed: every stage
-runs as a vectorised kernel through [Google Highway](https://github.com/google/highway), in the `Iris::SIMD`
-namespace, on whatever CPU it is built for. Iris-Slide decodes the HTJ2K frames of whole-slide images through
-it; a planned open-source scanner library will encode and decode with it, and Iris-Core, Aptix's private
+The HTJ2K codec (ITU-T T.814, High-Throughput JPEG 2000) of the Iris family, written for speed: the wavelet, the
+color transform and the block decoder's MagSgn step run as vectorized kernels through
+[Google Highway](https://github.com/google/highway), chosen at run time for the CPU it runs on; the block decoder's
+MEL and VLC step is serial, as T.814 defines it. Built with `IRIS_HTJ2K_GPU`, its GPU stages are also
+compute shaders and the functions that record them, run on the device the consumer supplies (Iris-Slide's, or
+Iris-Core's), each equal to its CPU kernel byte for byte.
+Iris-Slide decodes the HTJ2K frames of whole-slide images through it; a planned open-source scanner library will encode and decode with it, and Iris-Core, Aptix's private
 rendering engine, will take its GPU path.
 
-**Status (2026-12-12):** the reversible stages every lossless codestream shares, the 5/3 wavelet (T.800 Annex F)
-and the reversible colour transform with its level shift (Annex G), forward and inverse, exact against the
-standard's equations. The HT block decoder and tier 2 follow, so a whole frame decodes; the measure the decoder
-is held to is fewer thread-seconds than OpenJPEG 2.5.4 on the same frames.
+**Status (2026-12-14):** a whole lossless frame of the subset whole-slide DICOM frames use decodes on the CPU:
+the markers and tier 2, the HT block decoder, the inverse 5/3 wavelet (T.800 Annex F) and the inverse reversible
+color transform with its level shift (Annex G), byte for byte as OpenJPEG 2.5.4 decodes it, in fewer
+thread-seconds. The HT cleanup, the inverse wavelet and the color transform also run as GPU stages.
 
 ```mermaid
 flowchart LR
     CS["codestream<br/>(a DICOM frame)"] --> T2["tier 2<br/>markers, packets"]
     T2 --> T1["HT block decoder<br/>MEL · VLC · MagSgn"]
     T1 --> DWT["inverse 5/3 wavelet"]
-    DWT --> RCT["inverse colour transform<br/>level shift, pack"]
+    DWT --> RCT["inverse color transform<br/>level shift, pack"]
     RCT --> OUT["pixels"]
-    classDef done fill:#d8f0d8,stroke:#2a7a2a
-    class DWT,RCT done
+    T1 -.->|"GPU"| GPU["priv/IrisHtj2kDevice.hpp<br/>HT cleanup · inverse 5/3 · color<br/>on the consumer's device"]
 ```
 
-The two stages shaded are built; the others are planned.
+Every stage is built. The HT cleanup, the inverse wavelet and the color transform also run on the GPU, on a
+device the consumer supplies; this repository holds no Vulkan code.
 
 ## Build and test
 
@@ -33,6 +36,9 @@ cmake -S . -B build -G Ninja
 cmake --build build
 ctest --test-dir build --output-on-failure --no-tests=error
 ```
+
+The GPU stages (`-DIRIS_HTJ2K_GPU=ON`, off by default) need Slang's compiler, `slangc` 2025.17.2, the release the Vulkan
+SDK 1.4.328.0 ships. Their tests here need no GPU: they run on a device that records what each stage asks of it.
 
 A configure that names no build type builds Release. Iris-Headers, Highway and (for the tests) Catch2 are taken
 from installed packages when CMake finds them, and are otherwise fetched at the commits and releases
@@ -48,8 +54,14 @@ target_link_libraries(your_target PRIVATE Iris::Htj2k)
 ```cpp
 #include <IrisHtj2k.hpp>
 
+Iris::Htj2k::FrameInfo info;
+Iris::Result result = Iris::Htj2k::read_frame_info(codestream, info);
+constexpr auto RGB = Iris::SIMD::PixelLayout::RGB;   // 8-bit RGB
+std::vector<std::uint8_t> pixels(std::size_t {info.width} * info.height * Iris::SIMD::channels_of(RGB));
+if (result.succeeded()) result = Iris::Htj2k::decode_frame(codestream, pixels, RGB);
+
 Iris::SIMD::WaveletPlane plane {samples, width, height, x0, y0};
-Iris::Result result = Iris::SIMD::inverse_reversible_53(plane, levels);
+result = Iris::SIMD::inverse_reversible_53(plane, levels);   // a kernel on its own
 if (result.failed()) { /* result.message names the offending value */ }
 ```
 
@@ -61,6 +73,6 @@ nothing; the header documents each argument.
 [CONTRIBUTING.md](CONTRIBUTING.md) lists the rules a pull request is held to;
 [development/](development/README.md) holds the design and the pipeline's rules.
 
-## Licence
+## License
 
 MIT, © 2026 Aptix Bio. See [LICENSE](LICENSE).
