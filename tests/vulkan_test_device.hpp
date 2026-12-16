@@ -140,23 +140,23 @@ inline bool has_layer (const char* name)
     return std::any_of(layers.begin(), layers.end(), [name](const VkLayerProperties& layer) { return std::strcmp(layer.layerName, name) == 0; });
 }
 
-inline bool has_instance_extension (const char* name)
+/// Whether `name` is offered, into `offered`: among the loader's instance extensions where `physical` is
+/// VK_NULL_HANDLE, else among `physical`'s device extensions. A failed enumeration returns its VkResult, so an
+/// extension the loader could not list is refused by name instead of read as absent.
+inline Result has_extension (const char* name, VkPhysicalDevice physical, bool& offered)
 {
     std::uint32_t count = 0;
-    vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr);
+    const auto enumerate = [physical, &count](VkExtensionProperties* properties) {
+        return physical == VK_NULL_HANDLE ? vkEnumerateInstanceExtensionProperties(nullptr, &count, properties)
+                                          : vkEnumerateDeviceExtensionProperties(physical, nullptr, &count, properties);
+    };
+    VkResult listed = enumerate(nullptr);
+    if (listed != VK_SUCCESS) return failure(std::string("listing the extensions, for ") + name, listed);
     std::vector<VkExtensionProperties> extensions(count);
-    vkEnumerateInstanceExtensionProperties(nullptr, &count, extensions.data());
-    return std::any_of(extensions.begin(), extensions.end(), [name](const VkExtensionProperties& extension) { return std::strcmp(extension.extensionName, name) == 0; });
-}
-
-/// Whether `physical` offers the device extension `name`.
-inline bool has_device_extension (VkPhysicalDevice physical, const char* name)
-{
-    std::uint32_t count = 0;
-    vkEnumerateDeviceExtensionProperties(physical, nullptr, &count, nullptr);
-    std::vector<VkExtensionProperties> extensions(count);
-    vkEnumerateDeviceExtensionProperties(physical, nullptr, &count, extensions.data());
-    return std::any_of(extensions.begin(), extensions.end(), [name](const VkExtensionProperties& extension) { return std::strcmp(extension.extensionName, name) == 0; });
+    listed = enumerate(extensions.data());
+    if (listed != VK_SUCCESS) return failure(std::string("listing the extensions, for ") + name, listed);
+    offered = std::any_of(extensions.begin(), extensions.end(), [name](const VkExtensionProperties& extension) { return std::strcmp(extension.extensionName, name) == 0; });
+    return Result::success();
 }
 
 /// The first physical device with a compute queue, a discrete GPU before any other; its queue family into `family`.
@@ -235,7 +235,13 @@ inline Result create_context (const ContextDesc& desc, Context& out)
     if (made != VK_SUCCESS) return failure("volkInitialize (no Vulkan loader found)", made);
     auto context = std::make_shared<Context_t>();
     const char* validation = "VK_LAYER_KHRONOS_validation";
-    const bool validated = has_layer(validation) && has_instance_extension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    bool debug_utils = false;
+    bool portability_enumeration = false;
+    Result offered = has_extension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME, VK_NULL_HANDLE, debug_utils);
+    if (offered.failed()) return offered;
+    offered = has_extension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME, VK_NULL_HANDLE, portability_enumeration);
+    if (offered.failed()) return offered;
+    const bool validated = has_layer(validation) && debug_utils;
     auto application = make<VkApplicationInfo>(VK_STRUCTURE_TYPE_APPLICATION_INFO);
     application.pApplicationName = desc.application;
     application.apiVersion = VK_API_VERSION_1_1;
@@ -248,7 +254,7 @@ inline Result create_context (const ContextDesc& desc, Context& out)
         extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     }
     // A portability driver (MoltenVK, KosmicKrisp) is listed only to an instance that enumerates portability drivers.
-    if (has_instance_extension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
+    if (portability_enumeration) {
         extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
         instance.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     }
@@ -286,7 +292,10 @@ inline Result create_context (const ContextDesc& desc, Context& out)
     // file does not include.
     std::vector<const char*> device_extensions;
     const char* portability_subset = "VK_KHR_portability_subset";
-    if (has_device_extension(context->physical, portability_subset)) device_extensions.push_back(portability_subset);
+    bool subset = false;
+    offered = has_extension(portability_subset, context->physical, subset);
+    if (offered.failed()) return offered;
+    if (subset) device_extensions.push_back(portability_subset);
     created.enabledExtensionCount = static_cast<std::uint32_t>(device_extensions.size());
     created.ppEnabledExtensionNames = device_extensions.data();
     made = vkCreateDevice(context->physical, &created, nullptr, &context->device);

@@ -14,7 +14,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -38,22 +37,29 @@ constexpr std::uint32_t RGB = Iris::SIMD::channels_of(Iris::SIMD::PixelLayout::R
 /// The planes a batch may take: far more than any batch here needs.
 constexpr std::uint64_t PLANE_BYTES_MAX = std::uint64_t {1} << 30;
 
+/// The device every case runs on, and why it is closed when it is: opened by the constructor, so a function-local
+/// static of this type completes its construction only after the loader and its driver are loaded. Exit destroys
+/// static objects in the reverse order of their construction's completion, so this one closes the device before the
+/// driver's static objects are destroyed, as a driver (MoltenVK) needs; a device closed after them locks a mutex the
+/// driver has already destroyed.
+struct OpenedDevice {
+    std::optional<Device> device;
+    std::string           why;   // empty once the device is open
+
+    OpenedDevice ()
+    {
+        const Iris::Result opened = Device::open(device);
+        if (opened.failed()) why = opened.message;
+    }
+};
+
 /// The device every case runs on, opened once a process; the case fails naming what kept it closed.
 inline Device& test_device ()
 {
-    // Emptied by a handler registered after open() returns, opened or not (resetting an empty optional does nothing),
-    // so after the loader and its driver are loaded: exit runs the handler before their static destructors, as a
-    // driver (MoltenVK) needs. The optional's own destructor, registered before the driver loaded, runs after them
-    // and finds it empty; a device still open there would lock a mutex the driver had already destroyed.
-    static std::optional<Device> device;
-    static const std::string why = [] {
-        const Iris::Result opened = Device::open(device);
-        std::atexit([] { device.reset(); });
-        return opened.succeeded() ? std::string() : opened.message;
-    }();
-    INFO(why);
-    REQUIRE(device.has_value());
-    return *device;
+    static OpenedDevice opened;
+    INFO(opened.why);
+    REQUIRE(opened.device.has_value());
+    return *opened.device;
 }
 
 /// A buffer of `values` made and written.
