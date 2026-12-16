@@ -41,11 +41,11 @@ constexpr std::uint64_t PLANE_BYTES_MAX = std::uint64_t {1} << 30;
 /// The device every case runs on, opened once a process; the case fails naming what kept it closed.
 inline Device& test_device ()
 {
-    // Closed by a handler registered after open() returns, opened or not (an empty device's reset does nothing), so
-    // after the loader and its driver are loaded: exit runs the handler before their static destructors, as a driver
-    // (MoltenVK) needs. A device destroyed as this function's own static, registered before the driver loaded, would
-    // be destroyed after them and lock a mutex already destroyed.
-    static std::optional<Device>& device = *new std::optional<Device>();
+    // Emptied by a handler registered after open() returns, opened or not (resetting an empty optional does nothing),
+    // so after the loader and its driver are loaded: exit runs the handler before their static destructors, as a
+    // driver (MoltenVK) needs. The optional's own destructor, registered before the driver loaded, runs after them
+    // and finds it empty; a device still open there would lock a mutex the driver had already destroyed.
+    static std::optional<Device> device;
     static const std::string why = [] {
         const Iris::Result opened = Device::open(device);
         std::atexit([] { device.reset(); });
