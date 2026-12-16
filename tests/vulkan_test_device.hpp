@@ -1,7 +1,8 @@
 /**
  * @file vulkan_test_device.hpp
  * @brief A Vulkan compute device for the tests alone, so the GPU stages' shaders run against the oracles in this
- * repository: on Mesa's software driver, lavapipe, on the Linux CI cells, and on a machine's own GPU where it has one.
+ * repository: on Mesa's software driver, lavapipe, on the Linux CI cells, and on a machine's own GPU where it has one,
+ * a Mac's through a portability driver (MoltenVK) included.
  *
  * RTM Device_07
  *
@@ -19,7 +20,9 @@
  *   fails, where zeroed memory could pass;
  * - run() submits what was recorded and waits for it; read() returns a buffer's bytes once run() has returned;
  * - the Khronos validation layer is enabled where it is installed, and every error it reports is counted
- *   (validation_errors), which each test checks is zero.
+ *   (validation_errors), which each test checks is zero;
+ * - portability drivers are enumerated where the loader offers VK_KHR_portability_enumeration, and a device that offers
+ *   VK_KHR_portability_subset is created with it enabled, as the specification requires.
  *
  * Include it in one source, after defining VOLK_IMPLEMENTATION there: volk loads Vulkan's loader at run time, so the
  * test links no Vulkan library and a cell without a driver fails open() by name.
@@ -146,6 +149,16 @@ inline bool has_instance_extension (const char* name)
     return std::any_of(extensions.begin(), extensions.end(), [name](const VkExtensionProperties& extension) { return std::strcmp(extension.extensionName, name) == 0; });
 }
 
+/// Whether `physical` offers the device extension `name`.
+inline bool has_device_extension (VkPhysicalDevice physical, const char* name)
+{
+    std::uint32_t count = 0;
+    vkEnumerateDeviceExtensionProperties(physical, nullptr, &count, nullptr);
+    std::vector<VkExtensionProperties> extensions(count);
+    vkEnumerateDeviceExtensionProperties(physical, nullptr, &count, extensions.data());
+    return std::any_of(extensions.begin(), extensions.end(), [name](const VkExtensionProperties& extension) { return std::strcmp(extension.extensionName, name) == 0; });
+}
+
 /// The first physical device with a compute queue, a discrete GPU before any other; its queue family into `family`.
 inline VkPhysicalDevice choose_device (VkInstance instance, std::uint32_t& family)
 {
@@ -228,13 +241,19 @@ inline Result create_context (const ContextDesc& desc, Context& out)
     application.apiVersion = VK_API_VERSION_1_1;
     auto instance = make<VkInstanceCreateInfo>(VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO);
     instance.pApplicationInfo = &application;
-    const char* debug_utils = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+    std::vector<const char*> extensions;
     if (validated) {
         instance.enabledLayerCount = 1;
         instance.ppEnabledLayerNames = &validation;
-        instance.enabledExtensionCount = 1;
-        instance.ppEnabledExtensionNames = &debug_utils;
+        extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     }
+    // A portability driver (MoltenVK, KosmicKrisp) is listed only to an instance that enumerates portability drivers.
+    if (has_instance_extension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
+        extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+        instance.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    }
+    instance.enabledExtensionCount = static_cast<std::uint32_t>(extensions.size());
+    instance.ppEnabledExtensionNames = extensions.data();
     made = vkCreateInstance(&instance, nullptr, &context->instance);
     if (made != VK_SUCCESS) return failure("vkCreateInstance", made);
     volkLoadInstance(context->instance);
@@ -262,6 +281,14 @@ inline Result create_context (const ContextDesc& desc, Context& out)
     auto created = make<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);
     created.queueCreateInfoCount = 1;
     created.pQueueCreateInfos = &queue;
+    // A device that offers VK_KHR_portability_subset must be created with it enabled
+    // (VUID-VkDeviceCreateInfo-pProperties-04451). Its name is spelled out: the macro is in vulkan_beta.h, which this
+    // file does not include.
+    std::vector<const char*> device_extensions;
+    const char* portability_subset = "VK_KHR_portability_subset";
+    if (has_device_extension(context->physical, portability_subset)) device_extensions.push_back(portability_subset);
+    created.enabledExtensionCount = static_cast<std::uint32_t>(device_extensions.size());
+    created.ppEnabledExtensionNames = device_extensions.data();
     made = vkCreateDevice(context->physical, &created, nullptr, &context->device);
     if (made != VK_SUCCESS) return failure("vkCreateDevice", made);
     volkLoadDevice(context->device);
