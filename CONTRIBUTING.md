@@ -44,7 +44,8 @@ cmake -P cmake/check_review_configuration.cmake
 6. **Every public function returns an `Iris::Result` and is `noexcept`.** A value it produces is written
    through a span or an output reference. A refusal carries `Iris::Domain::IRIS_HEADERS` with
    `HeadersError::SIMD_INVALID_ARGUMENT` (or `SIMD_ALLOCATION_FAILED` when working memory cannot be had), the
-   codes Iris-Headers holds for `Iris::SIMD` kernels, and the offending value in its message. Nothing is printed
+   codes Iris-Headers holds for `Iris::SIMD` kernels, and the offending value in its message. A device's buffer or
+   memory it cannot allocate is `GPU_ALLOCATION_FAILED` (amended 2026-12-19, DeviceErrorQuestion_9). Nothing is printed
    in place of returning the failure.
 7. **The public header is short.** It holds what a caller writes, each declaration with its doc comment stating
    every argument's contract; helpers are file-local in an anonymous namespace in their source. No GPU API and

@@ -1,7 +1,10 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file vulkan_test_device.hpp
  * @brief A Vulkan compute device for the tests alone, so the GPU stages' shaders run against the oracles in this
- * repository: on Mesa's software driver, lavapipe, on the Linux CI cells, and on a machine's own GPU where it has one.
+ * repository: on Mesa's software driver, lavapipe, on the Linux CI cells, and on a machine's own GPU where it has one,
+ * a Mac's through a portability driver (MoltenVK) included.
  *
  * RTM Device_07
  *
@@ -19,7 +22,9 @@
  *   fails, where zeroed memory could pass;
  * - run() submits what was recorded and waits for it; read() returns a buffer's bytes once run() has returned;
  * - the Khronos validation layer is enabled where it is installed, and every error it reports is counted
- *   (validation_errors), which each test checks is zero.
+ *   (validation_errors), which each test checks is zero;
+ * - portability drivers are enumerated where the loader offers VK_KHR_portability_enumeration, and a device that offers
+ *   VK_KHR_portability_subset is created with it enabled, as the specification requires.
  *
  * Include it in one source, after defining VOLK_IMPLEMENTATION there: volk loads Vulkan's loader at run time, so the
  * test links no Vulkan library and a cell without a driver fails open() by name.
@@ -65,9 +70,12 @@ template <class Info>
     return info;
 }
 
-inline Result failure (const std::string& what, VkResult code)
+/// A Vulkan call that failed, under `error`. RTM Device_07 (GpuAllocationCode_3.13): a buffer or its memory the device
+/// could not allocate is GPU_ALLOCATION_FAILED, Iris-Headers' code for a GPU's allocation, apart from a kernel's working
+/// memory (SIMD_ALLOCATION_FAILED).
+inline Result failure (const std::string& what, VkResult code, Iris::HeadersError error = Iris::HeadersError::SIMD_INVALID_ARGUMENT)
 {
-    return Result::failure(Iris::Domain::IRIS_HEADERS, Iris::HeadersError::SIMD_INVALID_ARGUMENT,
+    return Result::failure(Iris::Domain::IRIS_HEADERS, error,
                            "the Vulkan test device: " + what + " returned VkResult " + std::to_string(static_cast<int>(code)));
 }
 inline Result refusal (const std::string& what)
@@ -137,13 +145,23 @@ inline bool has_layer (const char* name)
     return std::any_of(layers.begin(), layers.end(), [name](const VkLayerProperties& layer) { return std::strcmp(layer.layerName, name) == 0; });
 }
 
-inline bool has_instance_extension (const char* name)
+/// Whether `name` is offered, into `offered`: among the loader's instance extensions where `physical` is
+/// VK_NULL_HANDLE, else among `physical`'s device extensions. A failed enumeration returns its VkResult, so an
+/// extension the loader could not list is refused by name instead of read as absent.
+inline Result has_extension (const char* name, VkPhysicalDevice physical, bool& offered)
 {
     std::uint32_t count = 0;
-    vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr);
+    const auto enumerate = [physical, &count](VkExtensionProperties* properties) {
+        return physical == VK_NULL_HANDLE ? vkEnumerateInstanceExtensionProperties(nullptr, &count, properties)
+                                          : vkEnumerateDeviceExtensionProperties(physical, nullptr, &count, properties);
+    };
+    VkResult listed = enumerate(nullptr);
+    if (listed != VK_SUCCESS) return failure(std::string("listing the extensions, for ") + name, listed);
     std::vector<VkExtensionProperties> extensions(count);
-    vkEnumerateInstanceExtensionProperties(nullptr, &count, extensions.data());
-    return std::any_of(extensions.begin(), extensions.end(), [name](const VkExtensionProperties& extension) { return std::strcmp(extension.extensionName, name) == 0; });
+    listed = enumerate(extensions.data());
+    if (listed != VK_SUCCESS) return failure(std::string("listing the extensions, for ") + name, listed);
+    offered = std::any_of(extensions.begin(), extensions.end(), [name](const VkExtensionProperties& extension) { return std::strcmp(extension.extensionName, name) == 0; });
+    return Result::success();
 }
 
 /// The first physical device with a compute queue, a discrete GPU before any other; its queue family into `family`.
@@ -222,19 +240,31 @@ inline Result create_context (const ContextDesc& desc, Context& out)
     if (made != VK_SUCCESS) return failure("volkInitialize (no Vulkan loader found)", made);
     auto context = std::make_shared<Context_t>();
     const char* validation = "VK_LAYER_KHRONOS_validation";
-    const bool validated = has_layer(validation) && has_instance_extension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    bool debug_utils = false;
+    bool portability_enumeration = false;
+    Result offered = has_extension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME, VK_NULL_HANDLE, debug_utils);
+    if (offered.failed()) return offered;
+    offered = has_extension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME, VK_NULL_HANDLE, portability_enumeration);
+    if (offered.failed()) return offered;
+    const bool validated = has_layer(validation) && debug_utils;
     auto application = make<VkApplicationInfo>(VK_STRUCTURE_TYPE_APPLICATION_INFO);
     application.pApplicationName = desc.application;
     application.apiVersion = VK_API_VERSION_1_1;
     auto instance = make<VkInstanceCreateInfo>(VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO);
     instance.pApplicationInfo = &application;
-    const char* debug_utils = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+    std::vector<const char*> extensions;
     if (validated) {
         instance.enabledLayerCount = 1;
         instance.ppEnabledLayerNames = &validation;
-        instance.enabledExtensionCount = 1;
-        instance.ppEnabledExtensionNames = &debug_utils;
+        extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     }
+    // A portability driver (MoltenVK, KosmicKrisp) is listed only to an instance that enumerates portability drivers.
+    if (portability_enumeration) {
+        extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+        instance.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    }
+    instance.enabledExtensionCount = static_cast<std::uint32_t>(extensions.size());
+    instance.ppEnabledExtensionNames = extensions.data();
     made = vkCreateInstance(&instance, nullptr, &context->instance);
     if (made != VK_SUCCESS) return failure("vkCreateInstance", made);
     volkLoadInstance(context->instance);
@@ -262,6 +292,17 @@ inline Result create_context (const ContextDesc& desc, Context& out)
     auto created = make<VkDeviceCreateInfo>(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO);
     created.queueCreateInfoCount = 1;
     created.pQueueCreateInfos = &queue;
+    // A device that offers VK_KHR_portability_subset must be created with it enabled
+    // (VUID-VkDeviceCreateInfo-pProperties-04451). Its name is spelled out: the macro is in vulkan_beta.h, which this
+    // file does not include.
+    std::vector<const char*> device_extensions;
+    const char* portability_subset = "VK_KHR_portability_subset";
+    bool subset = false;
+    offered = has_extension(portability_subset, context->physical, subset);
+    if (offered.failed()) return offered;
+    if (subset) device_extensions.push_back(portability_subset);
+    created.enabledExtensionCount = static_cast<std::uint32_t>(device_extensions.size());
+    created.ppEnabledExtensionNames = device_extensions.data();
     made = vkCreateDevice(context->physical, &created, nullptr, &context->device);
     if (made != VK_SUCCESS) return failure("vkCreateDevice", made);
     volkLoadDevice(context->device);
@@ -463,7 +504,7 @@ private:
         buffer.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
         buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         VkResult result = vkCreateBuffer(device, &buffer, nullptr, &objects->buffer);
-        if (result != VK_SUCCESS) return Detail::failure("vkCreateBuffer of " + std::to_string(desc.bytes) + " bytes", result);
+        if (result != VK_SUCCESS) return Detail::failure("vkCreateBuffer of " + std::to_string(desc.bytes) + " bytes", result, Iris::HeadersError::GPU_ALLOCATION_FAILED);
         VkMemoryRequirements needs {};
         vkGetBufferMemoryRequirements(device, objects->buffer, &needs);
         if ((needs.memoryTypeBits & (1u << _context->memory_type)) == 0) return Detail::refusal("a buffer that host-visible memory cannot hold");
@@ -471,7 +512,7 @@ private:
         allocate.allocationSize = needs.size;
         allocate.memoryTypeIndex = _context->memory_type;
         result = vkAllocateMemory(device, &allocate, nullptr, &objects->memory);
-        if (result != VK_SUCCESS) return Detail::failure("vkAllocateMemory of " + std::to_string(needs.size) + " bytes", result);
+        if (result != VK_SUCCESS) return Detail::failure("vkAllocateMemory of " + std::to_string(needs.size) + " bytes", result, Iris::HeadersError::GPU_ALLOCATION_FAILED);
         result = vkBindBufferMemory(device, objects->buffer, objects->memory, 0);
         if (result != VK_SUCCESS) return Detail::failure("vkBindBufferMemory", result);
         void* mapped = nullptr;
