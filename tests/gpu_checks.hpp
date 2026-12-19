@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file gpu_checks.hpp
  * @brief The GPU stages' checks on the tests' Vulkan device, shared by the unit tests (gpu_oracle_test.cpp) and the
@@ -7,8 +9,6 @@
  * RTM Device_06, Device_07, RoundTrip_01, RoundTrip_02, RoundTrip_03
  *
  * Include it in one source of an executable, after defining VOLK_IMPLEMENTATION there (vulkan_test_device.hpp).
- *
- * Copyright (c) 2026 Aptix Bio. Licensed under the MIT license.
  */
 #ifndef IrisHtj2kGpuChecks_hpp
 #define IrisHtj2kGpuChecks_hpp

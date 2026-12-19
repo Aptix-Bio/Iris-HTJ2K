@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Aptix Bio
+//
 /**
  * @file vulkan_test_device.hpp
  * @brief A Vulkan compute device for the tests alone, so the GPU stages' shaders run against the oracles in this
@@ -26,8 +28,6 @@
  *
  * Include it in one source, after defining VOLK_IMPLEMENTATION there: volk loads Vulkan's loader at run time, so the
  * test links no Vulkan library and a cell without a driver fails open() by name.
- *
- * Copyright (c) 2026 Aptix Bio. Licensed under the MIT license.
  */
 #ifndef IrisHtj2kVulkanTestDevice_hpp
 #define IrisHtj2kVulkanTestDevice_hpp
