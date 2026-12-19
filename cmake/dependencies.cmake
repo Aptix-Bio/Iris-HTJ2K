@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Aptix Bio. Licensed under the MIT license.
+#
 # The pinned versions of Iris-HTJ2K's dependencies (development/PIPELINE.md, rule 6; CONTRIBUTING.md rule 8).
 # Each is found as an installed package first, since a vcpkg port's build may not download; otherwise its
 # archive is fetched and checked by SHA-256. Each is under a permissive license.
