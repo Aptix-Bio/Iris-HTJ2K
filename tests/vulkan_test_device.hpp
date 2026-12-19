@@ -68,9 +68,12 @@ template <class Info>
     return info;
 }
 
-inline Result failure (const std::string& what, VkResult code)
+/// A Vulkan call that failed, under `error`. RTM Device_07 (GpuAllocationCode_3.13): a buffer or its memory the device
+/// could not allocate is GPU_ALLOCATION_FAILED, Iris-Headers' code for a GPU's allocation, apart from a kernel's working
+/// memory (SIMD_ALLOCATION_FAILED).
+inline Result failure (const std::string& what, VkResult code, Iris::HeadersError error = Iris::HeadersError::SIMD_INVALID_ARGUMENT)
 {
-    return Result::failure(Iris::Domain::IRIS_HEADERS, Iris::HeadersError::SIMD_INVALID_ARGUMENT,
+    return Result::failure(Iris::Domain::IRIS_HEADERS, error,
                            "the Vulkan test device: " + what + " returned VkResult " + std::to_string(static_cast<int>(code)));
 }
 inline Result refusal (const std::string& what)
@@ -499,7 +502,7 @@ private:
         buffer.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
         buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         VkResult result = vkCreateBuffer(device, &buffer, nullptr, &objects->buffer);
-        if (result != VK_SUCCESS) return Detail::failure("vkCreateBuffer of " + std::to_string(desc.bytes) + " bytes", result);
+        if (result != VK_SUCCESS) return Detail::failure("vkCreateBuffer of " + std::to_string(desc.bytes) + " bytes", result, Iris::HeadersError::GPU_ALLOCATION_FAILED);
         VkMemoryRequirements needs {};
         vkGetBufferMemoryRequirements(device, objects->buffer, &needs);
         if ((needs.memoryTypeBits & (1u << _context->memory_type)) == 0) return Detail::refusal("a buffer that host-visible memory cannot hold");
@@ -507,7 +510,7 @@ private:
         allocate.allocationSize = needs.size;
         allocate.memoryTypeIndex = _context->memory_type;
         result = vkAllocateMemory(device, &allocate, nullptr, &objects->memory);
-        if (result != VK_SUCCESS) return Detail::failure("vkAllocateMemory of " + std::to_string(needs.size) + " bytes", result);
+        if (result != VK_SUCCESS) return Detail::failure("vkAllocateMemory of " + std::to_string(needs.size) + " bytes", result, Iris::HeadersError::GPU_ALLOCATION_FAILED);
         result = vkBindBufferMemory(device, objects->buffer, objects->memory, 0);
         if (result != VK_SUCCESS) return Detail::failure("vkBindBufferMemory", result);
         void* mapped = nullptr;

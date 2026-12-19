@@ -2,10 +2,12 @@
 # Each is found as an installed package first, since a vcpkg port's build may not download; otherwise its
 # archive is fetched and checked by SHA-256. Each is under a permissive license.
 
-# Iris-Headers (MIT): Result and Buffer, and the Iris::SIMD error codes. Its main at the merge of its pull
-# request 24 (ce9b5ee). The archive's SHA-256 read 2026-12-12 from GitHub's archive of that commit.
-set(IRIS_HTJ2K_DEP_HEADERS_COMMIT "ce9b5ee73adc8260567c3ac2e5808fb80accf4ab")
-set(IRIS_HTJ2K_DEP_HEADERS_SHA256 "39f47259068d4489a72e38b0e65d6acc2c385e6bb767ef76bb5682e537968fe9")
+# Iris-Headers (MIT): Result and Buffer, the Iris::SIMD error codes and GPU_ALLOCATION_FAILED. The commit of its pull
+# request 25 that adds GPU_ALLOCATION_FAILED (c2d380f, GpuAllocationCode_3.13; moved 2026-12-19 from ce9b5ee, main's
+# merge of its pull request 24), to move to that pull request's merge once it lands. The archive's SHA-256 computed
+# 2026-12-19 from two downloads of GitHub's archive of that commit.
+set(IRIS_HTJ2K_DEP_HEADERS_COMMIT "c2d380f25e73cbd6a301f576be3866580c153ea2")
+set(IRIS_HTJ2K_DEP_HEADERS_SHA256 "d6b40e15bb64a561cdd2fa59f8a694a93da6ea002c60c2248ff2ac3beb822e21")
 
 # Google Highway (Apache-2.0): the kernels' SIMD backend, the release Iris-Headers and Iris-Slide pin
 # (its archive's SHA-256 as Iris-Headers' cmake/dependencies.cmake records it).
