@@ -119,7 +119,8 @@ concept RecordingDevice = DeviceTypes<Device>
  * @brief What the batch functions below need of a device besides recording: its buffers made and filled. Each
  * operation is noexcept and returns an Iris::Result naming the offending value on failure. Submission, read-back and
  * waiting are the host's, as its own device offers them.
- * - create_buffer: a buffer into the optional, released as a pipeline is.
+ * - create_buffer: a buffer into the optional, released as a pipeline is; where the device cannot allocate the buffer
+ *   or its memory, HeadersError::GPU_ALLOCATION_FAILED naming the bytes it could not allocate (RTM Device_07, GpuAllocationCode_3.13).
  * - write_buffer(buffer, offset, bytes): `bytes` copied in at byte `offset`, both whole words, ahead of what is
  *   recorded after it.
  */
